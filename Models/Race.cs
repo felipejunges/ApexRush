@@ -1,0 +1,1450 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Avalonia.Media;
+
+namespace ApexRush.Models;
+
+public enum RaceMode
+{
+    Laps,
+    Time
+}
+
+public enum RaceState
+{
+    Countdown,
+    Running,
+    Finished
+}
+
+public enum SessionType
+{
+    Race,
+
+    /// <summary>Free practice: no time limit; cars come and go from the pits.</summary>
+    Practice,
+
+    /// <summary>Timed session before the race: the best lap sets the grid.</summary>
+    Qualifying
+}
+
+public enum StartPosition
+{
+    First,
+    Middle,
+    Last,
+    Random,
+    Qualify
+}
+
+/// <summary>A driver of the field: kept between qualifying and the race (same name, colour and personality).</summary>
+public sealed record DriverEntry(string Name, Color Color, bool IsPlayer, int Seed);
+
+public sealed record RaceSettings
+{
+    public SessionType Session { get; init; } = SessionType.Race;
+    public StartPosition StartPosition { get; init; } = StartPosition.Middle;
+
+    /// <summary>The field in grid order (from qualifying). Null: drivers are generated.</summary>
+    public IReadOnlyList<DriverEntry>? Field { get; init; }
+
+    public required TrackDefinition Track { get; init; }
+    public Difficulty Difficulty { get; init; } = Difficulty.Medium;
+    public int Opponents { get; init; } = 7;
+    public RaceMode Mode { get; init; } = RaceMode.Laps;
+    public int Laps { get; init; } = 5;
+    public int Minutes { get; init; } = 5;
+    public TyreCompound StartCompound { get; init; } = TyreCompound.Soft;
+    public double StartFuel { get; init; } = 1.0;
+    public bool ManualGearbox { get; init; }
+
+    /// <summary>Show the corner braking guide (braking zone on the track, target speed badge). H toggles it in the race.</summary>
+    public bool BrakingGuide { get; init; } = true;
+}
+
+public readonly record struct RaceMessage(string Text, Color Color, double Until);
+
+public sealed class Race
+{
+    public const double FixedStep = 1.0 / 120;
+    /// <summary>Maximum gap to the car ahead at the detection line for DRS to be allowed.</summary>
+    public const double DrsGapSeconds = 1.5;
+
+    private static readonly string[] DriverNames =
+    [
+        "Vega", "Okafor", "Lindqvist", "Moreau", "Tanaka", "Ferreira", "Kowal", "Brandt", "Haddad", "Novak", "Reyes",
+        "Castillo", "Ivers", "Mbeki", "Sato", "Romano", "Kaur", "Dubois", "Nakamura", "Silva", "Petrov", "Larsen", "Oduya",
+        "Quinn", "Abara"
+    ];
+
+    private static readonly Color[] Colors =
+    [
+        Color.FromRgb(40, 110, 230), Color.FromRgb(30, 180, 90), Color.FromRgb(240, 140, 20), Color.FromRgb(160, 60, 220),
+        Color.FromRgb(20, 200, 210), Color.FromRgb(230, 60, 150), Color.FromRgb(250, 250, 250), Color.FromRgb(120, 80, 40),
+        Color.FromRgb(40, 40, 50), Color.FromRgb(150, 200, 40), Color.FromRgb(90, 140, 200), Color.FromRgb(200, 170, 120),
+        Color.FromRgb(255, 215, 0), Color.FromRgb(0, 120, 110), Color.FromRgb(255, 120, 90), Color.FromRgb(110, 40, 140),
+        Color.FromRgb(140, 150, 160), Color.FromRgb(20, 60, 140), Color.FromRgb(200, 255, 140), Color.FromRgb(120, 20, 40),
+        Color.FromRgb(255, 170, 210)
+    ];
+
+    private readonly Random _rnd = new();
+    private double _accumulator;
+    private readonly double _startHold;
+    private int _finishCounter;
+    private bool _timeExpired;
+    private readonly List<RaceMessage> _messages = new();
+
+    public Race(RaceSettings settings)
+    {
+        Settings = settings;
+        Track = settings.Track.Build();
+        _startHold = 0.3 + _rnd.NextDouble() * 1.0;
+
+        // The field in grid order: from qualifying, or generated and ordered by the chosen start position.
+        var field = settings.Field?.ToList() ?? OrderGrid(GenerateField(settings), settings.StartPosition);
+        for (var g = 0; g < field.Count; g++)
+        {
+            var e = field[g];
+            Car car;
+            if (e.IsPlayer)
+            {
+                car = new Car("YOU", e.Color, true)
+                {
+                    Compound = settings.StartCompound,
+                    Fuel = Math.Clamp(settings.StartFuel, 0.05, 1),
+                    ManualGearbox = settings.ManualGearbox,
+                    NextCompound = settings.StartCompound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft
+                };
+                Player = car;
+            }
+            else
+            {
+                car = new Car(e.Name, e.Color, false)
+                {
+                    Ai = new AiDriver(settings.Difficulty, e.Seed),
+                    Compound = _rnd.NextDouble() < 0.7 ? TyreCompound.Soft : TyreCompound.Hard
+                };
+            }
+
+            car.Entry = e;
+            car.Number = g + 1;
+            Cars.Add(car);
+            if (IsOpenSession)
+            {
+                PlaceInGarage(car, g);
+            }
+            else
+            {
+                var s = -(14 + g * 8.5);
+                var lateral = (g % 2 == 0 ? -1 : 1) * Math.Min(3.5, Track.HalfWidth - 2.5);
+                car.PlaceAt(Track, s, lateral, s);
+            }
+        }
+
+        if (IsOpenSession)
+        {
+            // No start lights: the session is live and cars leave the garage when they want.
+            State = RaceState.Running;
+            Message(Settings.Session == SessionType.Practice
+                    ? "FREE PRACTICE - press UP to leave the garage. ESC to finish."
+                    : $"QUALIFYING - {SessionLength / 60:0} min. Set your best lap! Press UP to leave the garage.",
+                Color.FromRgb(255, 220, 80), 6);
+        }
+        else
+        {
+            foreach (var c in Cars.Where(c => !c.IsPlayer))
+                c.Fuel = Math.Clamp(EstimateRemainingDistance(c) / Physics.FullTankRange * 1.06 + 0.02, 0.1, 1);
+        }
+
+        Standings = Cars.ToList();
+    }
+
+    private List<DriverEntry> GenerateField(RaceSettings settings)
+    {
+        var names = DriverNames.OrderBy(_ => _rnd.Next()).ToList();
+        var field = new List<DriverEntry> { new("YOU", Color.FromRgb(230, 30, 30), true, 0) };
+        for (var i = 0; i < settings.Opponents; i++)
+            field.Add(new DriverEntry(names[i % names.Count], Colors[i % Colors.Length], false, _rnd.Next()));
+        return field;
+    }
+
+    /// <summary>Puts the player at the chosen grid slot; the computer drivers keep their (random) order.</summary>
+    private List<DriverEntry> OrderGrid(List<DriverEntry> field, StartPosition start)
+    {
+        var player = field.First(e => e.IsPlayer);
+        var others = field.Where(e => !e.IsPlayer).ToList();
+        var slot = start switch
+        {
+            StartPosition.First => 0,
+            StartPosition.Last => others.Count,
+            StartPosition.Random => _rnd.Next(others.Count + 1),
+            _ => (others.Count + 1) / 2
+        };
+        others.Insert(slot, player);
+        return others;
+    }
+
+    // ------------------------------------------------------------------ practice / qualifying
+
+    public bool IsOpenSession => Settings.Session != SessionType.Race;
+
+    /// <summary>Rough lap time (s) used to size qualifying and the AI's runs.</summary>
+    public static double EstimatedLapTime(Track track) => track.Length / 55;
+
+    /// <summary>Qualifying length: room for about eight laps (two runs each), at least 5 minutes.</summary>
+    public static int QualifyingMinutes(Track track) => Math.Max(5, (int)Math.Ceiling(EstimatedLapTime(track) * 8 / 60));
+
+    /// <summary>Session length in seconds (infinite for practice).</summary>
+    public double SessionLength => Settings.Session switch
+    {
+        SessionType.Qualifying => QualifyingMinutes(Track) * 60,
+        _ => double.PositiveInfinity
+    };
+
+    private bool _sessionOver;
+
+    private void PlaceInGarage(Car car, int slot)
+    {
+        var s = Track.PitBoxS(slot);
+        car.PlaceAt(Track, s, Track.PitBoxLateral, s);
+        car.PitBox = slot % Track.PitBoxCount;
+        car.Pit = PitPhase.Garage;
+        car.LapValid = false;
+        if (car.Ai == null) return;
+        car.Compound = TyreCompound.Soft;
+        // Go out at random moments; in qualifying spread over the first half of the session.
+        car.GarageUntil = Settings.Session == SessionType.Qualifying
+            ? 3 + _rnd.NextDouble() * SessionLength * 0.45
+            : 3 + _rnd.NextDouble() * 90;
+    }
+
+    /// <summary>Leaves the garage for a run. Computer drivers get fresh tyres, fuel for the run and a lap plan.</summary>
+    private void LeaveGarage(Car car)
+    {
+        car.Pit = PitPhase.ToExit;
+        car.Speed = 2;
+        car.LapValid = false;
+        car.RunCrossings = 0;
+        if (car.Ai == null)
+        {
+            Message("Out lap - your first flying lap starts at the line", Color.FromRgb(255, 220, 80), 3);
+            return;
+        }
+
+        var quali = Settings.Session == SessionType.Qualifying;
+        car.RunPlannedLaps = quali ? 1 + _rnd.Next(3) : 2 + _rnd.Next(5); // flying laps
+        car.Compound = quali || _rnd.NextDouble() < 0.6 ? TyreCompound.Soft : TyreCompound.Hard;
+        car.TyreWear = 0;
+        // Fuel for the out lap, the flying laps and the in lap, plus a margin (a bit more in practice).
+        var runFuel = (car.RunPlannedLaps + 2.5) * Track.Length / Physics.FullTankRange * 0.95 + 0.02;
+        car.Fuel = Math.Min(1, quali ? runFuel : runFuel * (1.1 + _rnd.NextDouble() * 0.2));
+    }
+
+    private void UpdateSession()
+    {
+        if (Settings.Session != SessionType.Qualifying) return;
+        if (!_sessionOver && Time >= SessionLength)
+        {
+            _sessionOver = true;
+            FlagOut = true;
+            Message("CHEQUERED FLAG - complete your lap", Color.FromRgb(255, 255, 255), 5);
+        }
+
+        // After the flag, whoever is in the pits (including cars coming in on an in-lap) is done.
+        if (_sessionOver)
+            foreach (var c in Cars)
+                if (!c.Finished && c.InPitLane) FinishSessionCar(c);
+    }
+
+    private void OnSessionLap(Car car)
+    {
+        car.LapsCompleted++;
+        var lapTime = Time - car.LapStartTime;
+        if (car.LapValid && !car.InPitLane)
+        {
+            car.LastLap = lapTime;
+            var best = double.IsNaN(car.BestLap) || lapTime < car.BestLap;
+            if (best) car.BestLap = lapTime;
+            if (car.IsPlayer)
+            {
+                UpdateStandings();
+                Message($"Lap {MathUtil.FormatTime(lapTime)}{(best ? $"  (personal best - P{PositionOf(car)})" : "")}",
+                    best ? Color.FromRgb(120, 255, 120) : Color.FromRgb(255, 255, 255));
+                CheckTrackRecord(car, lapTime);
+            }
+        }
+        else if (car.IsPlayer && !car.InPitLane && !_sessionOver)
+        {
+            Message("Flying lap started", Color.FromRgb(255, 220, 80), 2);
+        }
+
+        car.LapStartTime = Time;
+        car.LapValid = !car.InPitLane;
+        if (!car.InPitLane) car.RunCrossings++;
+
+        if (_sessionOver && !car.Finished) FinishSessionCar(car);
+        else if (car.Ai != null && !car.Finished && !car.InPitLane && car.RunCrossings >= car.RunPlannedLaps + 1)
+            car.PitRequested = true; // run done: in-lap
+    }
+
+    private void FinishSessionCar(Car car)
+    {
+        car.Finished = true;
+        car.FinishTime = Time;
+        car.FinishOrder = ++_finishCounter;
+        car.PitRequested = false;
+        car.DrsAllowed = false;
+        car.LapValid = false;
+        if (!car.InPitLane) car.GhostTimer = 1e9;
+        if (!car.IsPlayer) return;
+        PlayerFinishedAt = Time;
+        if (!car.InPitLane) car.Ai = new AiDriver(Difficulty.Easy, 1);
+        UpdateStandings();
+        Message(double.IsNaN(car.BestLap) ? "Session over - no lap time set" : $"Session over - you qualified P{PositionOf(car)}",
+            Color.FromRgb(255, 255, 255), 6);
+    }
+
+    /// <summary>Qualifying order (best lap first, no time at the back), to use as the race grid.</summary>
+    public IReadOnlyList<DriverEntry> QualifyingGrid => Standings.Select(c => c.Entry!).ToList();
+
+    public RaceSettings Settings { get; }
+    public Track Track { get; }
+    public List<Car> Cars { get; } = new();
+    public Car Player { get; } = null!;
+    public RaceState State { get; private set; } = RaceState.Countdown;
+    public double CountdownTime { get; private set; }
+    public double Time { get; private set; }
+    public bool FlagOut { get; private set; }
+    public List<Car> Standings { get; private set; }
+    public bool Paused { get; set; }
+    public double PlayerFinishedAt { get; private set; } = double.NaN;
+
+    /// <summary>Level crossing: another car will reach the junction at about the same time as the player.</summary>
+    public bool PlayerCrossingWarning { get; private set; }
+
+    /// <summary>Seconds until the player reaches the level crossing (NaN when not approaching it).</summary>
+    public double PlayerCrossingEta { get; private set; } = double.NaN;
+
+    /// <summary>
+    /// Level crossing etiquette for the AI: the car that would reach the junction later gives way (plans to stop short of it)
+    /// when its passage would overlap another car's; a car stuck in the junction blocks everyone. Returns a speed cap.
+    /// </summary>
+    public double CrossingSpeedLimit(Car car, double decel, bool careless = false)
+    {
+        var t = Track;
+        if (!t.HasLevelCrossing || car.InPitLane || car.GhostTimer > 0) return double.PositiveInfinity;
+        var zone = t.CrossingZoneHalf;
+        var d1 = t.WrapS(t.CrossingS1 - car.TrackS + zone);
+        var d2 = t.WrapS(t.CrossingS2 - car.TrackS + zone);
+        // Distance to the junction centre (negative: already inside it) and the other section's junction point.
+        var (dc, other) = d1 < d2 ? (d1 - zone, t.CrossingS2) : (d2 - zone, t.CrossingS1);
+        var toEntry = dc - zone;
+        if (toEntry < 0.5 || toEntry > 250) return double.PositiveInfinity; // committed, or still far away
+
+        var v = Math.Max(car.Speed, 8);
+        var myEnter = toEntry / v;
+        var myExit = (dc + zone) / v;
+        foreach (var o in Cars)
+        {
+            if (o == car || o.InPitLane || o.GhostTimer > 0 || o.Finished && o.Speed < 1) continue;
+            var since = t.SignedDelta(o.TrackS, other); // < 0: still to come, > 0: past the centre
+            if (since > zone || since < -350) continue;
+            // A driver who did not look only reacts to a car standing still in the junction.
+            if (careless && !(Math.Abs(since) <= zone && o.Speed < 5)) continue;
+            var vo = Math.Max(o.Speed, 0.5);
+            var oEnter = Math.Max(0, (-since - zone) / vo);
+            var oExit = (zone - since) / vo;
+            var overlap = myEnter < oExit + 0.5 && oEnter < myExit + 0.5;
+            if (!overlap) continue;
+            // The car that gets there first has the right of way (ties: lower number).
+            var iYield = oEnter < myEnter - 0.05 || Math.Abs(oEnter - myEnter) <= 0.05 && o.Number < car.Number;
+            if (!iYield) continue;
+            return Math.Sqrt(2 * decel * Math.Max(0, toEntry - 3)); // be able to stop before the junction
+        }
+        return double.PositiveInfinity;
+    }
+
+    private void UpdateCrossingWarning()
+    {
+        PlayerCrossingWarning = false;
+        PlayerCrossingEta = double.NaN;
+        var t = Track;
+        var p = Player;
+        if (!t.HasLevelCrossing || p.InPitLane || p.Finished || State != RaceState.Running) return;
+
+        // Which junction point is the player heading for, and the other section's point.
+        var d1 = t.WrapS(t.CrossingS1 - p.TrackS);
+        var d2 = t.WrapS(t.CrossingS2 - p.TrackS);
+        var (dp, other) = d1 < d2 ? (d1, t.CrossingS2) : (d2, t.CrossingS1);
+        if (dp > 220) return;
+        var etaP = dp / Math.Max(p.Speed, 5);
+        PlayerCrossingEta = etaP;
+
+        foreach (var o in Cars)
+        {
+            if (o == p || o.InPitLane || o.GhostTimer > 0) continue;
+            var since = t.SignedDelta(o.TrackS, other); // < 0: still to arrive, 0..12: inside the junction
+            double etaO;
+            if (since >= -0.5 && since < 12) etaO = 0;
+            else if (since < 0 && -since < 300) etaO = -since / Math.Max(o.Speed, 5);
+            else continue;
+            if (Math.Abs(etaP - etaO) < 1.0 && etaP < 3.5)
+            {
+                PlayerCrossingWarning = true;
+                return;
+            }
+        }
+    }
+
+    /// <summary>Corner speed hint for the player (updated every step).</summary>
+    public CornerAdvice PlayerAdvice { get; private set; }
+
+    /// <summary>Number of red start lights currently lit (0-5); -1 after the start.</summary>
+    public int Lights => State != RaceState.Countdown ? -1 : Math.Min(5, (int)(CountdownTime / 0.8));
+
+    public double TimeRemaining => Settings.Session switch
+    {
+        SessionType.Qualifying => Math.Max(0, SessionLength - Time),
+        SessionType.Practice => double.NaN,
+        _ => Settings.Mode == RaceMode.Time ? Math.Max(0, Settings.Minutes * 60 - Time) : double.NaN
+    };
+
+    public IEnumerable<RaceMessage> Messages => _messages.Where(m => m.Until > Time + CountdownTime);
+
+    // Player input
+    public bool InputLeft, InputRight, InputThrottle, InputBrake, InputDrs;
+
+    /// <summary>X: brake as hard as possible (locks the tyres: marks and extra wear).</summary>
+    public bool InputStrongBrake;
+
+    public void TogglePitRequest()
+    {
+        if (Player.Pit == PitPhase.Service)
+        {
+            RequestPitRelease();
+            return;
+        }
+
+        if (Player.Finished || Player.InPitLane) return;
+        Player.PitRequested = !Player.PitRequested;
+        Message(Player.PitRequested
+            ? $"Pit stop requested - take the pit entry on the {Track.PitSideText} before the line"
+            : "Pit stop cancelled", Color.FromRgb(255, 220, 80));
+    }
+
+    public void ShiftUp()
+    {
+        if (!Paused) Player.ShiftUp();
+    }
+
+    public void ShiftDown()
+    {
+        if (!Paused && !Player.ShiftDown() && Player.ManualGearbox && !Player.AutoShifting && Player.Gear > 1)
+            Message("Too fast to change down - over-rev!", Color.FromRgb(255, 80, 80), 1.2);
+    }
+
+    public void ToggleNextCompound()
+    {
+        Player.NextCompound = Player.NextCompound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft;
+    }
+
+    public void Message(string text, Color color, double duration = 3)
+    {
+        _messages.Add(new RaceMessage(text, color, Time + CountdownTime + duration));
+        if (_messages.Count > 20) _messages.RemoveAt(0);
+    }
+
+    public void Update(double dt)
+    {
+        if (Paused || PitDialog != null) return;
+        _accumulator += Math.Min(dt, 0.1);
+        while (_accumulator >= FixedStep)
+        {
+            Step(FixedStep);
+            _accumulator -= FixedStep;
+        }
+    }
+
+    private void Step(double dt)
+    {
+        if (State == RaceState.Countdown)
+        {
+            CountdownTime += dt;
+            if (CountdownTime >= 4.0 + _startHold)
+            {
+                State = RaceState.Running;
+                Message("GO! GO! GO!", Color.FromRgb(80, 255, 80), 1.5);
+            }
+
+            return;
+        }
+
+        Time += dt;
+        ApplyPlayerInput(dt);
+        if (IsOpenSession) UpdateSession();
+
+        UpdateVsc(dt);
+        foreach (var car in Cars)
+        {
+            car.Slipstream = MathUtil.MoveTowards(car.Slipstream, SlipstreamTarget(car), 2.5 * dt);
+            if (car.InPitLane) DrivePitLane(car, dt);
+            else if (car.Stranded) WaitForMarshals(car);
+            else if (car.Ai != null) car.Ai.Drive(car, Track, Cars, dt, this);
+            car.Update(dt, Track, true);
+
+            var prevS = car.TrackS;
+            var crossed = car.UpdateTrackPosition(Track);
+            HitWalls(car);
+            car.RecordCheckpoints(Time);
+            UpdateDrs(car, prevS);
+            if (crossed)
+            {
+                if (IsOpenSession) OnSessionLap(car);
+                else OnLapCompleted(car);
+            }
+            if (!car.InPitLane) CheckPitEntry(car);
+        }
+
+        UpdateBlueFlags();
+        ResolveCollisions();
+        foreach (var car in Cars)
+        {
+            HitWalls(car); // a car pushed into the barrier by another one
+            UpdateStranded(car, dt);
+        }
+
+        if (!IsOpenSession && Settings.Mode == RaceMode.Time && !_timeExpired && Time >= Settings.Minutes * 60)
+        {
+            _timeExpired = true;
+            Message("Time is up! Final lap for the leader", Color.FromRgb(255, 255, 255), 4);
+        }
+
+        UpdateStandings();
+        PlayerAdvice = Player.Finished ? default : CornerAdvisor.Compute(Player, Track);
+        UpdateCrossingWarning();
+        if (Player.Finished && State == RaceState.Running) State = RaceState.Finished;
+    }
+
+    /// <summary>
+    /// Steering assist for the keyboard: full lock asks the tyres for just their available grip, so holding
+    /// the key turns as tightly as possible without sliding and scrubbing the tyres. Turning that hard would
+    /// not be any faster anyway, because the car only understeers.
+    /// </summary>
+    public double LimitPlayerSteer(double steer)
+    {
+        var p = Player;
+        if (p.Speed < 5) return steer;
+        var fullLockLateral = Physics.YawPerSteer(p.Speed) * p.Speed;
+        var max = Math.Min(1, p.MaxLateral(p.OffTrack) * SteerAssistMargin / fullLockLateral);
+        return Math.Clamp(steer, -max, max);
+    }
+
+    /// <summary>Lets full lock ask for slightly more than the grip, so the car still feels on the limit.</summary>
+    public const double SteerAssistMargin = 1.03;
+
+    private void ApplyPlayerInput(double dt)
+    {
+        if (Player.Finished || Player.InPitLane || Player.Stranded) return; // cool-down lap AI / pit lane autopilot / marshals
+        var target = (InputRight ? 1 : 0) - (InputLeft ? 1 : 0);
+        var rate = Math.Sign(target) != Math.Sign(Player.Steer) || target == 0 ? 7.0 : 4.0;
+        Player.Steer = LimitPlayerSteer(MathUtil.MoveTowards(Player.Steer, target, rate * dt));
+        Player.Throttle = InputThrottle ? 1 : 0;
+        Player.Brake = InputStrongBrake ? 1 : InputBrake ? Physics.NormalBrake : 0;
+        Player.DrsRequested = InputDrs;
+    }
+
+    /// <summary>
+    /// How much tow a car gets from the cars ahead: strongest right behind and in line,
+    /// fading to nothing at <see cref="Physics.SlipstreamRange"/> metres back or
+    /// <see cref="Physics.SlipstreamWidth"/> metres to the side.
+    /// </summary>
+    private double SlipstreamTarget(Car car)
+    {
+        if (car.InPitLane || car.OffTrack || car.Speed < Physics.SlipstreamMinSpeed) return 0;
+        var best = 0.0;
+        foreach (var other in Cars)
+        {
+            if (other == car || other.InPitLane || other.Speed < Physics.SlipstreamMinSpeed) continue;
+            var gap = Track.SignedDelta(other.TrackS, car.TrackS);
+            if (gap < 3 || gap > Physics.SlipstreamRange) continue;
+            if (Track.HasBridge && Track.OnBridge(car.TrackS) != Track.OnBridge(other.TrackS)) continue;
+            var side = Math.Abs(other.Lateral - car.Lateral);
+            if (side >= Physics.SlipstreamWidth) continue;
+            var strength = (1 - gap / Physics.SlipstreamRange) * (1 - side / Physics.SlipstreamWidth);
+            best = Math.Max(best, strength);
+        }
+
+        return Math.Min(1, best * 1.4); // full tow within the closest ~third of the range
+    }
+
+    /// <summary>
+    /// Blue flags: a car must let a faster one through when
+    /// - it is about to be lapped (race), or
+    /// - it is on a slow lap (out lap / in lap in practice and qualifying, cool-down after the flag)
+    ///   and the car behind is pushing (racing, or on a flying lap),
+    /// and that car is within <see cref="Physics.BlueFlagRange"/> metres behind.
+    /// </summary>
+    /// <summary>Simulation switch (always on in the game).</summary>
+    public static bool BlueFlagsEnabled = true;
+
+    private void UpdateBlueFlags()
+    {
+        var wasPlayer = Player.BlueFlag;
+        if (!BlueFlagsEnabled)
+        {
+            foreach (var c in Cars) c.BlueFlagFor = null;
+            return;
+        }
+        foreach (var car in Cars)
+        {
+            car.BlueFlagFor = null;
+            if (car.InPitLane || State != RaceState.Running) continue;
+            var slowLap = car.Finished || IsOpenSession && (!car.LapValid || car.PitRequested);
+            var bestGap = double.MaxValue;
+            foreach (var other in Cars)
+            {
+                if (other == car || other.InPitLane || other.Finished) continue;
+                var gap = Track.SignedDelta(car.TrackS, other.TrackS); // how far 'other' is behind us
+                if (gap <= 0 || gap > Physics.BlueFlagRange || gap >= bestGap) continue;
+                if (Track.HasBridge && Track.OnBridge(car.TrackS) != Track.OnBridge(other.TrackS)) continue;
+                var pushing = IsOpenSession ? other.LapValid && !other.PitRequested : true;
+                var lapping = !IsOpenSession && !car.Finished && other.Progress > car.Progress + 10;
+                if (lapping || slowLap && pushing)
+                {
+                    bestGap = gap;
+                    car.BlueFlagFor = other;
+                }
+            }
+        }
+
+        if (Player.BlueFlag && !wasPlayer && !Player.Finished)
+            Message(Player.BlueFlagFor!.Progress > Player.Progress + 10
+                    ? $"BLUE FLAG - {Player.BlueFlagFor.Name} is lapping you: let them through"
+                    : $"BLUE FLAG - {Player.BlueFlagFor.Name} is on a fast lap: let them through",
+                Color.FromRgb(80, 150, 255), 3);
+    }
+
+    /// <summary>True when the racing line is a straight here and for the next stretch (no corner to defend).</summary>
+    public bool OnStraight(Car car)
+    {
+        var steps = (int)(Physics.BlueFlagStraightLookahead / Track.Spacing);
+        for (var k = -2; k <= steps; k++)
+            if (Track.LineRadiusAtIndex(car.TrackIndex + k) < Physics.BlueFlagStraightRadius) return false;
+        return true;
+    }
+
+    private void UpdateDrs(Car car, double prevS)
+    {
+        if (Track.CrossedForward(prevS, car.TrackS, Track.DrsDetectionS))
+        {
+            // Detection line before the zone: the time gap to the car ahead decides (from lap 1 on).
+            var gap = TimeGapToCarAhead(car);
+            car.DrsAllowed = IsOpenSession
+                ? !FlagOut && !car.InPitLane && !VscActive // practice / qualifying: DRS free to use in the zone
+                : !FlagOut && !car.InPitLane && !VscActive && gap <= DrsGapSeconds;
+            if (IsOpenSession) return;
+            if (car.IsPlayer && car.DrsAllowed)
+                Message($"DRS ENABLED ({gap:0.0}s) - press SPACE in the DRS zone", Color.FromRgb(80, 220, 255), 2.5);
+            else if (car.IsPlayer && !FlagOut && gap < 4)
+                Message($"No DRS - {gap:0.0}s behind at detection (need {DrsGapSeconds:0.0}s)", Color.FromRgb(170, 175, 185), 2);
+        }
+        else if (car.DrsAllowed && !Track.InDrsZone(car.TrackS) &&
+                 Track.WrapS(car.TrackS - Track.DrsDetectionS) > Track.DrsDetectionDistance + 1)
+        {
+            car.DrsAllowed = false; // the zone is over
+        }
+    }
+
+    /// <summary>
+    /// Time gap (s) to the nearest car physically ahead on track (lapped cars included): how long ago it passed
+    /// the point where <paramref name="car"/> is now. Infinity if there is none.
+    /// </summary>
+    public double TimeGapToCarAhead(Car car)
+    {
+        var best = double.PositiveInfinity;
+        foreach (var o in Cars)
+        {
+            if (o == car || o.InPitLane || o.Finished) continue;
+            var d = Track.WrapS(o.TrackS - car.TrackS);
+            if (d < 0.5 || d > Track.Length / 2) continue;
+            var t = Time - o.TimeAtProgress(o.Progress - d);
+            if (!double.IsNaN(t) && t < best) best = t;
+        }
+
+        return best;
+    }
+
+    public void ToggleAutoCharge()
+    {
+        Player.AutoCharge = !Player.AutoCharge;
+        Message(Player.AutoCharge ? "KERS auto charge ON - charges whenever you lift off the throttle" : "KERS auto charge OFF - charges only under braking",
+            Color.FromRgb(255, 170, 60), 2.5);
+    }
+
+    public void KersModeUp() => Player.KersMode = Math.Min(Physics.KersMaxMode, Player.KersMode + 1);
+    public void KersModeDown() => Player.KersMode = Math.Max(0, Player.KersMode - 1);
+
+    /// <summary>Distance (m) along the track to the nearest car physically ahead.</summary>
+    public double GapToCarAhead(Car car)
+    {
+        var best = double.MaxValue;
+        foreach (var o in Cars)
+        {
+            if (o == car || o.InPitLane) continue;
+            var g = Track.WrapS(o.TrackS - car.TrackS);
+            if (g > 0.5 && g < best) best = g;
+        }
+
+        return best;
+    }
+
+    /// <summary>The player's all-time fastest lap on this track (NaN if none yet), as it was when the session started or improved since.</summary>
+    public double TrackRecord => LapRecords.Get(Track.Definition.Name)?.Time ?? double.NaN;
+
+    /// <summary>Saves the player's lap if it is a new all-time best on this track (only laps the player actually drove).</summary>
+    private void CheckTrackRecord(Car car, double lapTime)
+    {
+        if (car.Ai != null) return; // autopilot (tests) does not count
+        var previous = LapRecords.Submit(Track.Definition.Name, lapTime, Settings.Session, car.Compound, car.ManualGearbox);
+        if (previous is not { } prev) return;
+        Message(double.IsNaN(prev)
+                ? $"TRACK RECORD SET: {MathUtil.FormatTime(lapTime)}"
+                : $"NEW TRACK RECORD! {MathUtil.FormatTime(lapTime)}  ({lapTime - prev:0.000}s)",
+            Color.FromRgb(200, 120, 255), 4);
+    }
+
+    private void OnLapCompleted(Car car)
+    {
+        car.LapsCompleted++;
+        var lapTime = Time - car.LapStartTime;
+        car.LastLap = lapTime;
+        car.LapStartTime = Time;
+        var best = double.IsNaN(car.BestLap) || lapTime < car.BestLap;
+        if (best) car.BestLap = lapTime;
+        if (car.IsPlayer)
+        {
+            Message($"Lap {car.LapsCompleted}: {MathUtil.FormatTime(lapTime)}{(best ? "  (personal best)" : "")}", best ? Color.FromRgb(120, 255, 120) : Color.FromRgb(255, 255, 255));
+            CheckTrackRecord(car, lapTime);
+        }
+
+        if (car.Finished) return;
+
+        if (!FlagOut)
+        {
+            var leaderDone = Settings.Mode == RaceMode.Laps
+                ? car.LapsCompleted >= Settings.Laps
+                : _timeExpired && Standings.FirstOrDefault(c => !c.Finished) == car;
+            if (leaderDone) FlagOut = true;
+        }
+
+        if (FlagOut)
+        {
+            car.Finished = true;
+            car.FinishTime = Time;
+            car.FinishOrder = ++_finishCounter;
+            car.FinishLaps = car.LapsCompleted;
+            car.PitRequested = false;
+            car.GhostTimer = 1e9;
+            car.DrsAllowed = false;
+            if (car.IsPlayer)
+            {
+                PlayerFinishedAt = Time;
+                car.Ai = new AiDriver(Difficulty.Easy, 1);
+                UpdateStandings();
+                Message($"CHEQUERED FLAG - you finished P{PositionOf(car)}", Color.FromRgb(255, 255, 255), 6);
+            }
+
+        }
+    }
+
+    public double EstimateRemainingDistance(Car car)
+    {
+        if (Settings.Mode == RaceMode.Laps)
+            return Math.Max(0, Settings.Laps * Track.Length - car.Progress);
+
+        var avgSpeed = Time > 30 && car.Progress > 200 ? car.Progress / Time : 45;
+        var remainingTime = Math.Max(0, Settings.Minutes * 60 - Time);
+        var dist = remainingTime * avgSpeed;
+        // After the time expires, the lap in progress must be completed.
+        var finishLine = Math.Ceiling((car.Progress + dist) / Track.Length) * Track.Length;
+        return Math.Max(0, finishLine - car.Progress);
+    }
+
+    // ------------------------------------------------------------------ pit lane
+
+    private bool _playerWasInEntryGate;
+
+    public int PlayerPitBox => Cars.IndexOf(Player) % Track.PitBoxCount;
+
+    /// <summary>
+    /// A car enters the pit lane by leaving the track on the pit side inside the entry zone.
+    /// AI-driven cars that requested a stop always take it; the human player has to steer in.
+    /// </summary>
+    private void CheckPitEntry(Car car)
+    {
+        if (car.Finished) return;
+        var inGate = Track.InPitEntryGate(car.TrackS);
+        if (car.IsPlayer)
+        {
+            if (_playerWasInEntryGate && !inGate && car.PitRequested && Track.SignedS(car.TrackS) > Track.PitEntryS)
+                Message("Missed the pit entry! Request still active - box next lap", Color.FromRgb(255, 120, 60), 4);
+            _playerWasInEntryGate = inGate;
+        }
+
+        if (!inGate) return;
+        var turnedIn = car.Lateral * Track.PitSign > Track.HalfWidth + 0.3;
+        // Human drivers must steer in; computer drivers take the entry when they planned a stop.
+        if (car.Ai == null ? turnedIn : car.PitRequested) EnterPitLane(car);
+    }
+
+    private void EnterPitLane(Car car)
+    {
+        car.Pit = PitPhase.ToBox;
+        car.LapValid = false; // an in-lap never counts
+        car.PitBox = Cars.IndexOf(car) % Track.PitBoxCount;
+        car.CrewDelay = car.PitRequested ? 0 : Physics.UnplannedCrewDelay;
+        car.DrsAllowed = false;
+        if (car.IsPlayer)
+        {
+            _playerWasInEntryGate = false;
+            if (car.Ai == null) OpenPitDialog(); // only a human driver gets the pit window
+            Message(car.PitRequested
+                    ? "Pit lane - limiter on. Crew is ready!"
+                    : $"Unplanned stop! The crew needs {Physics.UnplannedCrewDelay:0}s to get ready",
+                car.PitRequested ? Color.FromRgb(255, 220, 80) : Color.FromRgb(255, 120, 60), 4);
+        }
+    }
+
+    /// <summary>Autopilot in the pit lane: limiter, stop in the box, service, drive to the exit.</summary>
+    private void DrivePitLane(Car car, double dt)
+    {
+        var s = Track.SignedS(car.TrackS);
+        var boxS = Track.PitBoxS(car.PitBox);
+        car.DrsRequested = false;
+
+        switch (car.Pit)
+        {
+            case PitPhase.ToBox:
+            {
+                var toBox = boxS - s;
+                if (toBox < 0.6 || toBox < 3 && car.Speed < 1.5)
+                {
+                    StartService(car, boxS);
+                    return;
+                }
+
+                var target = Math.Min(Physics.PitSpeedLimit, Math.Sqrt(2 * 7 * Math.Max(0, toBox - 0.5)));
+                var lateralAt = (double ss) => boxS - ss < 28 ? Track.PitBoxLateral : Track.PitRoadLateral(ss, Track.PitDriveLateral);
+                SteerAlong(car, s, lateralAt);
+                SetSpeed(car, target);
+                break;
+            }
+            case PitPhase.Service:
+                UpdateService(car, dt);
+                break;
+            case PitPhase.Garage:
+                car.Throttle = 0;
+                car.Brake = 1;
+                car.Steer = 0;
+                if (car.Finished) break;
+                if (car.IsPlayer ? InputThrottle && car.Ai == null : Time >= car.GarageUntil) LeaveGarage(car);
+                break;
+            case PitPhase.ToExit:
+            {
+                if (s >= Track.PitExitS - 1)
+                {
+                    car.Pit = PitPhase.None;
+                    car.GhostTimer = 1.5;
+                    return;
+                }
+
+                var lateralAt = (double ss) => ss - boxS < 12 && ss < Track.PitLaneEndS
+                    ? Track.PitDriveLateral + (Track.PitBoxLateral - Track.PitDriveLateral) * Math.Clamp(1 - (ss - boxS) / 12, 0, 1)
+                    : Track.PitRoadLateral(ss, Track.PitDriveLateral);
+                SteerAlong(car, s, lateralAt);
+                SetSpeed(car, Physics.PitSpeedLimit);
+                break;
+            }
+        }
+    }
+
+    private void SteerAlong(Car car, double s, Func<double, double> lateralAt)
+    {
+        var look = 6 + car.Speed * 0.3;
+        var target = Track.PointAt(s + look, lateralAt(s + look));
+        var to = target - car.Position;
+        var alpha = MathUtil.WrapAngle(to.Angle - car.Heading);
+        var kappa = 2 * Math.Sin(alpha) / Math.Max(to.Length, 1);
+        var v = Math.Max(car.Speed, 0.5);
+        car.Steer = MathUtil.Clamp(kappa * v / Physics.YawPerSteer(v), -1, 1);
+    }
+
+    private static void SetSpeed(Car car, double target)
+    {
+        if (car.Speed > target + 0.3)
+        {
+            car.Throttle = 0;
+            car.Brake = MathUtil.Clamp((car.Speed - target) / 4, 0.1, 1);
+        }
+        else
+        {
+            car.Brake = 0;
+            car.Throttle = MathUtil.Clamp((target - car.Speed) / 3, 0.2, 1);
+        }
+    }
+
+    /// <summary>Fuel (tank fraction) the car should theoretically need to reach the finish.</summary>
+    public double FuelNeededToFinish(Car car) =>
+        IsOpenSession ? double.NaN : EstimateRemainingDistance(car) / Physics.FullTankRange * Physics.FuelBurnEstimate;
+
+    // ------------------------------------------------------------------ pit stop plan (player)
+
+    /// <summary>The pit window shown when the player enters the pit lane; the race is frozen while it is open.</summary>
+    public PitPlan? PitDialog { get; private set; }
+
+    private PitPlan? _playerPlan;
+
+    /// <summary>Fuel steps offered in the pit window (tank fraction).</summary>
+    public const double PitFuelStep = 0.05;
+
+    private PitPlan DefaultPitPlan()
+    {
+        var p = Player;
+        var need = FuelNeededToFinish(p);
+        double fuel;
+        if (double.IsNaN(need)) fuel = p.Fuel; // practice / qualifying: no race distance to cover
+        else if (need <= p.Fuel) fuel = p.Fuel; // already enough
+        else fuel = Math.Min(1, Math.Ceiling((need + 0.02) / PitFuelStep) * PitFuelStep); // enough plus a small margin
+        return new PitPlan
+        {
+            Tyres = p.NextCompound == TyreCompound.Soft ? PitTyreChoice.Soft : PitTyreChoice.Hard,
+            FuelTarget = fuel,
+            Repair = p.Damage > 0.005
+        };
+    }
+
+    private void OpenPitDialog()
+    {
+        if (State != RaceState.Running) return;
+        PitDialog = DefaultPitPlan();
+    }
+
+    /// <summary>Stationary time the plan would take (crew delay included).</summary>
+    public double PitPlanTime(PitPlan plan)
+    {
+        var p = Player;
+        var tyres = plan.Tyres == PitTyreChoice.NoChange ? 0 : Physics.TyreChangeTime;
+        var repair = plan.Repair ? p.Damage * Physics.FullRepairTime : 0;
+        var fuel = Math.Max(0, plan.FuelTarget - p.Fuel) / Physics.RefuelRate;
+        var work = Math.Max(tyres, Math.Max(repair, fuel));
+        return work > 0 ? p.CrewDelay + work : 0;
+    }
+
+    public void PitDialogMove(int delta)
+    {
+        if (PitDialog is not { } d) return;
+        d.Row = (d.Row + delta + PitPlan.Rows) % PitPlan.Rows;
+    }
+
+    public void PitDialogChange(int delta)
+    {
+        if (PitDialog is not { } d) return;
+        switch (d.Row)
+        {
+            case 0:
+                d.Tyres = (PitTyreChoice)(((int)d.Tyres + delta + 3) % 3);
+                break;
+            case 1:
+            {
+                var min = Player.Fuel;
+                // Snap to the 5% grid, never below what is already in the tank.
+                var next = delta > 0
+                    ? Math.Floor((d.FuelTarget + 1e-6) / PitFuelStep) * PitFuelStep + PitFuelStep
+                    : Math.Ceiling((d.FuelTarget - 1e-6) / PitFuelStep) * PitFuelStep - PitFuelStep;
+                d.FuelTarget = Math.Clamp(next, min, 1);
+                break;
+            }
+            case 2:
+                if (Player.Damage > 0.005) d.Repair = !d.Repair;
+                break;
+        }
+    }
+
+    /// <summary>Fuel row shortcut: exactly what is needed to finish (plus a small margin).</summary>
+    public void PitDialogFuelNeeded()
+    {
+        if (PitDialog is not { } d) return;
+        d.FuelTarget = DefaultPitPlan().FuelTarget;
+    }
+
+    public void PitDialogConfirm()
+    {
+        if (PitDialog is not { } d) return;
+        _playerPlan = d;
+        PitDialog = null;
+        var work = new List<string>();
+        if (d.Tyres != PitTyreChoice.NoChange) work.Add($"{d.Tyres.ToString().ToUpperInvariant()} tyres");
+        if (d.FuelTarget > Player.Fuel + 1e-6) work.Add($"fuel to {d.FuelTarget * 100:0}%");
+        if (d.Repair) work.Add("repairs");
+        Message(work.Count == 0 ? "Plan: drive through - no work" : "Plan: " + string.Join(", ", work), Color.FromRgb(255, 220, 80), 3);
+    }
+
+    /// <summary>Player in the box: stop fuelling now and release the car as soon as the tyres are on.</summary>
+    private void RequestPitRelease()
+    {
+        var p = Player;
+        if (p.PitReleaseRequested) return;
+        p.PitReleaseRequested = true;
+        p.PitRefuelTarget = p.Fuel;
+        p.PitDuration = Math.Max(p.PitTimer, Math.Max(p.TyresDoneAt, p.RepairDoneAt));
+        var shortOfFuel = p.Fuel < FuelNeededToFinish(p);
+        if (p.PitTimer < p.TyresDoneAt || p.PitTimer < p.RepairDoneAt)
+            Message("Fuelling stopped - releasing as soon as the tyres and repairs are done", Color.FromRgb(255, 220, 80), 2.5);
+        if (shortOfFuel)
+            Message($"Warning: {p.Fuel * 100:0}% may not be enough to finish (need ~{FuelNeededToFinish(p) * 100:0}%)",
+                Color.FromRgb(255, 120, 60), 4);
+    }
+
+    private void StartService(Car car, double boxS)
+    {
+        if (IsOpenSession && car.Ai != null)
+        {
+            // Practice / qualifying: back to the garage for a while.
+            car.Pit = PitPhase.Garage;
+            car.Damage = 0; // fixed in the garage
+            car.Speed = 0;
+            car.PitRequested = false;
+            car.Position = Track.PointAt(boxS, Track.PitBoxLateral);
+            car.Heading = Track.TangentAt(boxS).Angle;
+            var quali = Settings.Session == SessionType.Qualifying;
+            car.GarageUntil = Time + (quali ? 30 + _rnd.NextDouble() * SessionLength * 0.2 : 20 + _rnd.NextDouble() * 60);
+            // Not enough time left in qualifying for another out lap + flying lap: stay in.
+            if (quali && SessionLength - car.GarageUntil < EstimatedLapTime(Track) * 2.3) car.GarageUntil = double.PositiveInfinity;
+            return;
+        }
+
+        var remaining = EstimateRemainingDistance(car);
+        // Computer drivers take what they need and always fit tyres and repair; the player follows the plan
+        // chosen in the pit window (P still stops fuelling early).
+        if (car.IsPlayer && car.Ai == null)
+        {
+            var plan = _playerPlan ?? DefaultPitPlan();
+            car.PitRefuelTarget = Math.Max(car.Fuel, plan.FuelTarget);
+            // "No fuel" chosen at the pit entry: ignore what was burnt driving down the lane.
+            if (car.PitRefuelTarget < car.Fuel + 0.005) car.PitRefuelTarget = car.Fuel;
+            car.PitChangeTyres = plan.Tyres != PitTyreChoice.NoChange;
+            if (car.PitChangeTyres) car.NextCompound = plan.Tyres == PitTyreChoice.Soft ? TyreCompound.Soft : TyreCompound.Hard;
+            car.PitDoRepair = plan.Repair && car.Damage > 0;
+            _playerPlan = null;
+        }
+        else
+        {
+            car.PitRefuelTarget = Math.Clamp(remaining / Physics.FullTankRange * 1.08 + 0.03, car.Fuel, 1);
+            car.PitChangeTyres = true;
+            car.PitDoRepair = true;
+        }
+        car.PitReleaseRequested = false;
+        car.FuelEnoughAnnounced = false;
+        car.Pit = PitPhase.Service;
+        car.Speed = 0;
+        car.PitTimer = 0;
+        car.PitRepairTime = car.PitDoRepair ? car.Damage * Physics.FullRepairTime : 0;
+        var work = Math.Max(Math.Max(car.PitChangeTyres ? Physics.TyreChangeTime : 0, car.PitRepairTime),
+            (car.PitRefuelTarget - car.Fuel) / Physics.RefuelRate);
+        car.PitDuration = work > 0 ? car.CrewDelay + work : 0; // nothing to do: drive straight through the box
+        // Practice / qualifying: no hurry - the car stays in the box until the driver presses P.
+        if (IsOpenSession && car.IsPlayer) car.PitDuration = double.PositiveInfinity;
+        car.PitStops++;
+        // Park neatly in the box.
+        car.Position = Track.PointAt(boxS, Track.PitBoxLateral);
+        car.Heading = Track.TangentAt(boxS).Angle;
+        if (car.IsPlayer)
+            Message((car.CrewDelay > 0 ? $"Crew wasn't ready - +{car.CrewDelay:0}s! " : "Box! ") +
+                    (car.PitRefuelTarget > car.Fuel + 1e-6 ? "P stops fuelling and releases the car" : "Release as soon as the work is done"),
+                car.CrewDelay > 0 ? Color.FromRgb(255, 120, 60) : Color.FromRgb(255, 220, 80), 4);
+    }
+
+    private void UpdateService(Car car, double dt)
+    {
+        car.Throttle = 0;
+        car.Brake = 1;
+        car.Steer = 0;
+        car.PitTimer += dt;
+        if (car.PitTimer > car.CrewDelay) car.Fuel = MathUtil.MoveTowards(car.Fuel, car.PitRefuelTarget, Physics.RefuelRate * dt);
+        if (car.PitDoRepair && car.Damage > 0 && car.PitTimer >= car.RepairDoneAt)
+        {
+            car.Damage = 0;
+            if (car.IsPlayer && car.PitRepairTime > 0.05) Message("Repairs done - car fixed", Color.FromRgb(120, 255, 120), 2);
+        }
+
+        if (car.IsPlayer && !car.FuelEnoughAnnounced && !car.PitReleaseRequested && car.PitRefuelTarget > car.Fuel + 1e-6 &&
+            car.Fuel >= FuelNeededToFinish(car))
+        {
+            car.FuelEnoughAnnounced = true;
+            Message("ENOUGH FUEL TO FINISH (in theory) - press P to release", Color.FromRgb(80, 255, 120), 4);
+        }
+
+        if (car.PitTimer < car.PitDuration) return;
+
+        if (car.PitChangeTyres)
+        {
+            car.Compound = car.NextCompound;
+            car.TyreWear = 0;
+        }
+
+        if (car.PitDoRepair) car.Damage = 0;
+        car.Fuel = Math.Max(car.Fuel, car.PitRefuelTarget);
+        car.PitRequested = false;
+        car.PitReleaseRequested = false;
+        car.Pit = PitPhase.ToExit;
+        car.Speed = 2;
+        if (car.IsPlayer)
+        {
+            Message($"Stationary {car.PitDuration:0.0}s - go go go! Follow the lane to the exit", Color.FromRgb(255, 220, 80));
+            if (car.PitChangeTyres) car.NextCompound = car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft;
+        }
+    }
+
+    // ------------------------------------------------------------------ barriers, marshals, virtual safety car
+
+    /// <summary>The virtual safety car is out (also while it is ending): speed limit, no overtaking.</summary>
+    public bool VscActive => _vsc != VscPhase.None;
+
+    /// <summary>"VSC ending": the green flag comes in a few seconds.</summary>
+    public bool VscEnding => _vsc == VscPhase.Ending;
+
+    private enum VscPhase { None, Deployed, Ending }
+
+    private VscPhase _vsc;
+    private double _vscEndAt;
+
+    /// <summary>Times the VSC was deployed in this session.</summary>
+    public int VscCount { get; private set; }
+
+    /// <summary>
+    /// Deploys the VSC while a car (still racing) is stranded in a wall; once it has been recovered, "VSC ending" and
+    /// then the green flag. While it is out, every car on track is held to <see cref="Physics.VscSpeed"/>, slowing
+    /// down to it gradually.
+    /// </summary>
+    private void UpdateVsc(double dt)
+    {
+        var stranded = Cars.Any(c => c.Stranded && !c.Finished);
+        switch (_vsc)
+        {
+            case VscPhase.None when stranded:
+                _vsc = VscPhase.Deployed;
+                VscCount++;
+                Message($"VIRTUAL SAFETY CAR - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking", Color.FromRgb(255, 210, 40), 4);
+                break;
+            case VscPhase.Deployed when !stranded:
+                _vsc = VscPhase.Ending;
+                _vscEndAt = Time + Physics.VscEndingTime;
+                Message("VSC ENDING - get ready", Color.FromRgb(255, 210, 40), 3);
+                break;
+            case VscPhase.Ending when stranded:
+                _vsc = VscPhase.Deployed;
+                break;
+            case VscPhase.Ending when Time >= _vscEndAt:
+                _vsc = VscPhase.None;
+                Message("GREEN FLAG - racing resumes", Color.FromRgb(80, 255, 80), 2.5);
+                break;
+        }
+
+        foreach (var c in Cars)
+            c.SpeedCap = VscActive && !c.InPitLane
+                ? Math.Max(Physics.VscSpeed, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.VscSlowRate * dt)
+                : double.PositiveInfinity;
+    }
+
+    /// <summary>
+    /// Barriers: a car whose body reaches a wall is pushed back out of it. The speed into the wall is lost (and
+    /// damages the car); the car keeps sliding along the wall with what is left, turned parallel to it.
+    /// </summary>
+    private void HitWalls(Car car)
+    {
+        var t = Track;
+        if (!t.HasWalls || car.InPitLane) return;
+        const double axle = 1.3;
+        var nrm = t.Normals[car.TrackIndex];
+        var reachAlong = axle * Math.Abs(Vec2.Dot(car.Forward, nrm)) + Physics.CarRadius;
+        foreach (var side in new[] { -1, 1 })
+        {
+            var wall = t.WallAt(car.TrackIndex, side);
+            if (double.IsNaN(wall)) continue;
+            var pen = side * car.Lateral + reachAlong - Math.Abs(wall);
+            if (pen <= -0.3) continue;
+            var newContact = Time - car.LastWallContact > 0.5;
+            car.LastWallContact = Time; // touching, or resting right against it
+            if (pen <= 0) continue;
+            var n = nrm * side; // out of the track, into the wall
+            car.Position -= n * pen;
+            car.Lateral -= side * pen;
+            var vn = Vec2.Dot(car.Velocity, n);
+            if (vn <= 0) continue;
+            var vt = car.Velocity - n * vn;
+            car.Speed = vt.Length * Physics.WallScrape;
+            if (vt.Length > 2) car.Heading = vt.Angle;
+            if (newContact && vn > 2) ContactStarted?.Invoke(car, car, vn);
+            var hit = Math.Min(Physics.MaxDamagePerHit, Physics.WallDamageFactor * Physics.ImpactDamage(vn));
+            if (hit <= 0) continue;
+            car.Damage = Math.Min(1, car.Damage + hit);
+            if (car.IsPlayer && Time - _lastDamageMessage > 1.0)
+            {
+                _lastDamageMessage = Time;
+                Message($"Into the wall! Damage {car.Damage * 100:0}% (-{car.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top speed)",
+                    hit > 0.1 ? Color.FromRgb(255, 70, 70) : Color.FromRgb(255, 160, 60), 3);
+            }
+        }
+    }
+
+    /// <summary>A car crawling against a wall for a while is stranded; the marshals recover it after a few seconds.</summary>
+    private void UpdateStranded(Car car, double dt)
+    {
+        if (car.InPitLane || State != RaceState.Running)
+        {
+            car.StuckTimer = 0;
+            return;
+        }
+
+        if (car.Stranded)
+        {
+            if (Time - car.StrandedAt >= Physics.MarshalRecoveryTime) RecoverCar(car);
+            return;
+        }
+
+        var atWall = Time - car.LastWallContact < 1.0;
+        car.StuckTimer = atWall && car.Speed < Physics.StuckSpeed ? car.StuckTimer + dt : 0;
+        if (car.StuckTimer < Physics.StuckTime) return;
+        car.Stranded = true;
+        car.StrandedAt = Time;
+        car.StuckTimer = 0;
+        car.GhostTimer = 1e9; // the others drive past (and through) the wreck
+        Message(car.IsPlayer
+                ? $"STUCK IN THE WALL - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s"
+                : $"{car.Name} is stuck in the wall",
+            car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 3);
+    }
+
+    private static void WaitForMarshals(Car car)
+    {
+        car.Throttle = 0;
+        car.Brake = 1;
+        car.Steer = 0;
+        car.DrsRequested = false;
+    }
+
+    /// <summary>The marshals lift the car back onto the track, on the side where it crashed, pointing the right way.</summary>
+    private void RecoverCar(Car car)
+    {
+        var lateral = Math.Sign(car.Lateral) * Math.Max(0, Track.HalfWidth - 1.8);
+        car.PlaceAt(Track, car.TrackS, lateral, car.Progress);
+        car.Stranded = false;
+        car.StuckTimer = 0;
+        car.LastWallContact = double.NegativeInfinity;
+        // A ghost until the track is clear around it (see ResolveCollisions); finished cars stay ghosts.
+        car.GhostTimer = car.Finished ? 1e9 : 2;
+        if (car.IsPlayer) Message("Back on track - go!", Color.FromRgb(80, 255, 80), 2);
+    }
+
+    private void ResolveCollisions()
+    {
+        // A ghost (pit exit, unstuck) only becomes solid again once it is clear of every other car:
+        // never materialise inside, or right in front of, someone.
+        foreach (var g in Cars)
+        {
+            if (g.GhostTimer <= 0 || g.GhostTimer > 0.1 || g.InPitLane) continue;
+            foreach (var o in Cars)
+            {
+                if (o == g || o.InPitLane) continue;
+                var d = (o.Position - g.Position).Length;
+                if (d < 7 || d < 25 && Vec2.Dot(g.Position - o.Position, o.Forward) > 0 && o.Speed > g.Speed + 8)
+                {
+                    g.GhostTimer = 0.1;
+                    break;
+                }
+            }
+        }
+
+        // Each car is approximated by two circles (front and rear axle).
+        const double r = Physics.CarRadius;
+        const double axle = 1.3;
+        for (var i = 0; i < Cars.Count; i++)
+        {
+            var a = Cars[i];
+            if (a.InPitLane || a.GhostTimer > 0) continue;
+            for (var j = i + 1; j < Cars.Count; j++)
+            {
+                var b = Cars[j];
+                if (b.InPitLane || b.GhostTimer > 0) continue;
+                if ((b.Position - a.Position).LengthSquared > 49) continue;
+                // Close in space but far apart along the lap: different levels at a crossover bridge.
+                // (At a level crossing they do collide.)
+                if (Track.HasBridge && Math.Abs(Track.SignedDelta(a.TrackS, b.TrackS)) > 40) continue;
+                var impact = -1.0;
+                foreach (var oa in new[] { -axle, axle })
+                foreach (var ob in new[] { -axle, axle })
+                    impact = Math.Max(impact, ResolvePair(a, b, oa, ob, r));
+                if (impact >= 0) RegisterContact(a, b, impact);
+            }
+        }
+    }
+
+    // Last time each pair of cars was touching: a contact (one hit or a long rub) only counts once.
+    private readonly Dictionary<(int, int), double> _contactSeen = new();
+    private readonly Dictionary<(int, int), double> _contactPeak = new();
+
+    /// <summary>Raised once when two cars start touching (for the contact sound): the cars and the impact speed (m/s).</summary>
+    public event Action<Car, Car, double>? ContactStarted;
+
+    /// <summary>Bodywork damage: the hardest impact of a contact counts, sustained rubbing adds nothing more.</summary>
+    private void RegisterContact(Car a, Car b, double impact)
+    {
+        var key = (Math.Min(a.Number, b.Number), Math.Max(a.Number, b.Number));
+        var newContact = !_contactSeen.TryGetValue(key, out var seen) || Time - seen > 0.5;
+        _contactSeen[key] = Time;
+        if (newContact) ContactStarted?.Invoke(a, b, impact);
+        var peak = newContact ? 0 : _contactPeak.GetValueOrDefault(key);
+        if (impact <= peak) return;
+        _contactPeak[key] = impact;
+
+        // Only the part of this impact harder than anything already counted for this contact.
+        var hit = Physics.ImpactDamage(impact) - Physics.ImpactDamage(peak);
+        if (hit <= 0) return;
+        a.Damage = Math.Min(1, a.Damage + hit);
+        b.Damage = Math.Min(1, b.Damage + hit);
+        if ((a.IsPlayer || b.IsPlayer) && a.Damage + b.Damage > 0 && Time - _lastDamageMessage > 1.5 && (newContact || hit > 0.02))
+        {
+            _lastDamageMessage = Time;
+            var p = a.IsPlayer ? a : b;
+            var other = a.IsPlayer ? b : a;
+            Message($"Contact with {other.Name}! Damage {p.Damage * 100:0}% (-{p.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top speed)",
+                hit > 0.1 ? Color.FromRgb(255, 70, 70) : Color.FromRgb(255, 160, 60), 3);
+        }
+    }
+
+    private double _lastDamageMessage = -10;
+
+    /// <summary>Pushes two touching circles apart; returns the closing speed of the contact (0 if separating), -1 if not touching.</summary>
+    private static double ResolvePair(Car a, Car b, double offA, double offB, double r)
+    {
+        var pa = a.Position + a.Forward * offA;
+        var pb = b.Position + b.Forward * offB;
+        var d = pb - pa;
+        var distSq = d.LengthSquared;
+        if (distSq >= 4 * r * r || distSq < 1e-6) return -1;
+        var dist = Math.Sqrt(distSq);
+        var n = d / dist;
+        var overlap = 2 * r - dist;
+        a.Position -= n * (overlap / 2);
+        b.Position += n * (overlap / 2);
+
+        var rel = Vec2.Dot(b.Velocity - a.Velocity, n);
+        if (rel >= 0) return 0;
+        // Inelastic impulse along the contact normal, projected back onto each car's heading.
+        var va = a.Velocity + n * (rel * 0.6);
+        var vb = b.Velocity - n * (rel * 0.6);
+        a.Speed = Math.Max(0, Vec2.Dot(va, a.Forward));
+        b.Speed = Math.Max(0, Vec2.Dot(vb, b.Forward));
+        var damage = Math.Max(0, Math.Abs(rel) - 6) * 0.004; // only real impacts hurt the tyres
+        a.TyreWear = Math.Min(1, a.TyreWear + damage);
+        b.TyreWear = Math.Min(1, b.TyreWear + damage);
+        return -rel;
+    }
+
+    private void UpdateStandings()
+    {
+        if (IsOpenSession)
+        {
+            Standings = Cars
+                .OrderBy(c => double.IsNaN(c.BestLap) ? 1 : 0)
+                .ThenBy(c => double.IsNaN(c.BestLap) ? c.Number : c.BestLap)
+                .ToList();
+            return;
+        }
+
+        // Race classification: distance first (laps, then position on the lap); finishers on the same lap by
+        // finish time. A lapped car that takes the flag just before you is still a lap behind.
+        Standings = Cars
+            .OrderByDescending(ClassifiedDistance)
+            .ThenBy(c => c.Finished ? c.FinishTime : double.MaxValue)
+            .ToList();
+    }
+
+    /// <summary>Race distance that counts for the classification: frozen at the line once a car has finished.</summary>
+    public double ClassifiedDistance(Car c) => c.Finished && !IsOpenSession ? c.FinishLaps * Track.Length : c.Progress;
+
+    /// <summary>Laps completed for the classification (not counting the cool-down lap).</summary>
+    public int ClassifiedLaps(Car c) => Math.Max(0, c.Finished && !IsOpenSession ? c.FinishLaps : c.LapsCompleted);
+
+    /// <summary>The lap a car is on (1-based); for finishers, the laps they completed.</summary>
+    public int CurrentLap(Car c) => c.Finished && !IsOpenSession ? c.FinishLaps : Math.Max(1, c.LapsCompleted + 1);
+
+    /// <summary>Whole laps between two cars by classified distance (positive: <paramref name="a"/> is ahead).</summary>
+    private int LapsBetween(Car a, Car b) =>
+        a.Finished && b.Finished ? a.FinishLaps - b.FinishLaps : (int)Math.Truncate((ClassifiedDistance(a) - ClassifiedDistance(b)) / Track.Length);
+
+    public int PositionOf(Car car) => Standings.IndexOf(car) + 1;
+
+    /// <summary>Approximate time gap (s) between a car and the leader.</summary>
+    /// <summary>
+    /// Time gap of <paramref name="car"/> to the player: negative when it is ahead, positive when behind.
+    /// Measured as the time between both cars passing the same point. NaN when not known yet.
+    /// </summary>
+    public double GapToPlayer(Car car)
+    {
+        var p = Player;
+        if (car == p || State == RaceState.Countdown) return double.NaN;
+        if (car.Finished && p.Finished && car.FinishLaps == p.FinishLaps) return car.FinishTime - p.FinishTime;
+        var dc = ClassifiedDistance(car);
+        var dp = ClassifiedDistance(p);
+        return dc >= dp
+            ? -(Time - car.TimeAtProgress(dp))
+            : Time - p.TimeAtProgress(dc);
+    }
+
+    /// <summary>Standings text relative to the player: "-1.4" (ahead), "+0.8" (behind), or whole laps.</summary>
+    public string GapToPlayerText(Car car)
+    {
+        if (car == Player) return "--";
+        var laps = LapsBetween(car, Player);
+        if (laps != 0) return $"{(laps > 0 ? "-" : "+")}{Math.Abs(laps)} lap{(Math.Abs(laps) > 1 ? "s" : "")}";
+        var gap = GapToPlayer(car);
+        if (double.IsNaN(gap)) return "--";
+        return gap < 0 ? $"-{-gap:0.0}" : $"+{gap:0.0}";
+    }
+
+    public string GapText(Car car)
+    {
+        var leader = Standings[0];
+        if (car == leader) return car.Finished ? MathUtil.FormatTime(car.FinishTime) : "Leader";
+        var laps = LapsBetween(leader, car);
+        if (laps >= 1) return $"+{laps} lap{(laps > 1 ? "s" : "")}";
+        if (car.Finished && leader.Finished) return $"+{car.FinishTime - leader.FinishTime:0.000}";
+        var avg = Time > 10 && leader.Progress > 100 ? Math.Max(leader.Progress / Time, 20) : 40;
+        return $"+{(ClassifiedDistance(leader) - ClassifiedDistance(car)) / avg:0.0}";
+    }
+}
+
+public enum PitTyreChoice
+{
+    NoChange,
+    Soft,
+    Hard
+}
+
+/// <summary>What the player asks the crew to do at this stop.</summary>
+public sealed class PitPlan
+{
+    public const int Rows = 3;
+
+    /// <summary>Highlighted row in the pit window: 0 tyres, 1 fuel, 2 repairs.</summary>
+    public int Row { get; set; }
+
+    public PitTyreChoice Tyres { get; set; }
+
+    /// <summary>Tank level (fraction) to fill up to.</summary>
+    public double FuelTarget { get; set; }
+
+    public bool Repair { get; set; }
+}

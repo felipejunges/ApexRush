@@ -1,0 +1,8 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:ApexRush.ViewModels"
+             xmlns:c="using:ApexRush.Controls"
+             x:Class="ApexRush.Views.RaceView"
+             x:DataType="vm:RaceViewModel">
+    <c:RaceCanvas x:Name="Canvas"/>
+</UserControl>

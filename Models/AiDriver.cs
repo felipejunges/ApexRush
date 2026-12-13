@@ -1,0 +1,412 @@
+using System;
+using System.Collections.Generic;
+
+namespace ApexRush.Models;
+
+/// <summary>
+/// Computer driver: follows the optimised racing line with pure-pursuit steering, plans braking
+/// from the curvature ahead (taking its own tyre wear into account), overtakes, uses DRS and KERS, and pits.
+/// </summary>
+public sealed class AiDriver
+{
+    private readonly Random _rnd;
+    private double _laneOffset;
+    private bool _yieldGentle;
+    private double _liftTimer;
+    private bool _liftUsed;
+
+    /// <summary>
+    /// Lift and coast: shortly before the braking point of a real braking zone (not small corrections
+    /// mid-corner) come off the throttle so the generator charges the battery. Each driver has their own habit
+    /// (see <see cref="LiftTime"/>, <see cref="LiftChance"/>, <see cref="LiftBelowBattery"/>) and decides once per
+    /// braking zone; in a fight with the car ahead, aggressive drivers keep their foot down.
+    /// </summary>
+    private bool Lifting(Car car, Track track, double liftSpeed, double cornerSpeed, bool fighting, double dt)
+    {
+        if (_liftTimer > 0)
+        {
+            _liftTimer -= dt;
+            return _liftTimer > 0;
+        }
+
+        var inWindow = car.Speed > liftSpeed + 0.4 && car.Speed - cornerSpeed > 10;
+        _liftWindowTime = inWindow ? _liftWindowTime : 0;
+        if (!inWindow)
+        {
+            _liftUsed = false; // re-armed for the next braking zone
+            return false;
+        }
+
+        if (_liftUsed || LiftTime <= 0 || !car.AutoCharge || car.InPitLane || track.LineRadiusAtIndex(car.TrackIndex) <= 150)
+            return false;
+        // The window opens AiLiftWindow seconds before the braking point; a driver who lifts for less waits
+        // inside it, so the lift still ends at the braking point.
+        _liftWindowTime += dt;
+        if (_liftWindowTime < Physics.AiLiftWindow - LiftTime) return false;
+        _liftUsed = true; // one decision per braking zone
+        if (car.KersBattery >= LiftBelowBattery) return false;
+        if (_rnd.NextDouble() > LiftChance) return false;
+        if (fighting && _rnd.NextDouble() < Aggression) return false;
+        _liftTimer = LiftTime * (0.85 + 0.3 * _rnd.NextDouble());
+        return true;
+    }
+
+    private double _liftWindowTime;
+
+    /// <summary>How long this driver lifts before braking to charge the battery (s); 0 = never does it.</summary>
+    public double LiftTime { get; }
+
+    /// <summary>Chance of lifting at any one braking zone.</summary>
+    public double LiftChance { get; }
+
+    /// <summary>Only lifts while the battery is below this level.</summary>
+    public double LiftBelowBattery { get; }
+    private double _laneTarget;
+    private double _mistakeTimer;
+    private double _mistakeSteer;
+    private double _nextMistake;
+
+    // Form: a slowly drifting pace multiplier, so a driver has good and bad spells during the race.
+    private double _form = 1;
+    private double _formTarget = 1;
+    private double _formTimer;
+
+    public AiDriver(Difficulty difficulty, int seed)
+    {
+        Difficulty = difficulty;
+        _rnd = new Random(seed);
+        (CornerSkill, TopSpeedFactor, BrakeSkill, MistakeInterval) = difficulty switch
+        {
+            Difficulty.Easy => (0.74, 0.93, 0.70, 18.0),
+            Difficulty.Medium => (0.86, 0.97, 0.82, 40.0),
+            _ => (0.95, 1.0, 0.93, 120.0)
+        };
+
+        // Personality: every driver gets their own talent mix, so the field spreads out instead of
+        // running as a train. A shared "talent" makes some drivers generally quicker than others.
+        var talent = Spread();
+        CornerSkill = Math.Min(0.975, CornerSkill * (1 + 0.055 * talent + 0.025 * Spread()));
+        TopSpeedFactor = Math.Min(1.015, TopSpeedFactor * (1 + 0.025 * talent + 0.015 * Spread()));
+        BrakeSkill = Math.Clamp(BrakeSkill * (1 + 0.06 * talent + 0.05 * Spread()), 0.55, 0.98);
+        MistakeInterval *= 0.6 + 0.8 * _rnd.NextDouble();
+        Consistency = 0.4 + 0.6 * _rnd.NextDouble();
+        Aggression = _rnd.NextDouble();
+        ReactionTime = 0.12 + 0.5 * _rnd.NextDouble();
+        TyreLimit = 0.62 + 0.16 * _rnd.NextDouble();
+        // Lift-and-coast habit: about one driver in five never does it; the others lift for 0.4-1.5 s,
+        // at some or all braking zones, some only when the battery is getting low.
+        LiftTime = _rnd.NextDouble() < 0.2 ? 0 : 0.4 + 1.1 * _rnd.NextDouble();
+        LiftChance = 0.4 + 0.6 * _rnd.NextDouble();
+        LiftBelowBattery = 0.45 + 0.55 * _rnd.NextDouble();
+        _nextMistake = MistakeInterval * (0.5 + _rnd.NextDouble());
+    }
+
+    /// <summary>Random value in [-1, 1], weighted towards the middle.</summary>
+    private double Spread() => _rnd.NextDouble() + _rnd.NextDouble() - 1;
+
+    public Difficulty Difficulty { get; }
+
+    /// <summary>Fraction of the available grip the AI is willing to use in corners.</summary>
+    public double CornerSkill { get; }
+
+    public double TopSpeedFactor { get; }
+    public double BrakeSkill { get; }
+    public double MistakeInterval { get; }
+
+    /// <summary>1 = metronome, lower = bigger swings of form during the race.</summary>
+    public double Consistency { get; }
+
+    /// <summary>0..1: how early it pulls out to overtake and how closely it follows.</summary>
+    public double Aggression { get; }
+
+    // Level crossing: on each approach the driver may simply not look (aggressive drivers more often).
+    private bool _junctionCareless;
+    private bool _nearJunction;
+
+    /// <summary>Chance of ignoring crossing traffic on one approach to a level crossing.</summary>
+    public double JunctionMissChance => 0.12 + 0.28 * Aggression;
+
+    /// <summary>Seconds before reacting to the lights at the start.</summary>
+    public double ReactionTime { get; }
+
+    /// <summary>Tyre wear at which it decides to pit for new tyres.</summary>
+    public double TyreLimit { get; }
+
+    // Corner-to-corner variation: no driver hits every braking point and apex the same way. A small random
+    // change of the grip and braking used, re-rolled every few seconds; inconsistent drivers vary more.
+    private double _noise;
+    private double _noiseTarget;
+    private double _noiseTimer;
+
+    private void UpdateForm(double dt)
+    {
+        _noiseTimer -= dt;
+        if (_noiseTimer <= 0)
+        {
+            _noiseTimer = 1.5 + _rnd.NextDouble() * 3.5;
+            _noiseTarget = Spread() * 0.03 * (1.3 - Consistency);
+        }
+
+        _noise = MathUtil.MoveTowards(_noise, _noiseTarget, 0.02 * dt);
+
+        _formTimer -= dt;
+        if (_formTimer <= 0)
+        {
+            _formTimer = 4 + _rnd.NextDouble() * 10;
+            _formTarget = 1 + (_rnd.NextDouble() * 2 - 1) * 0.035 * (1.2 - Consistency);
+        }
+
+        _form = MathUtil.MoveTowards(_form, _formTarget, 0.004 * dt);
+    }
+
+    private double _stuckTimer;
+
+    public void Drive(Car car, Track track, IReadOnlyList<Car> cars, double dt, Race race)
+    {
+        var v = Math.Max(car.Speed, 0.1);
+        UpdateForm(dt);
+
+        // Safety net: if wedged against another car for a while, let it pass through for a moment.
+        _stuckTimer = race.Time > 3 && !car.InPitLane && car.Throttle > 0.5 && car.Speed < 3 ? _stuckTimer + dt : 0;
+        if (_stuckTimer > 2)
+        {
+            car.GhostTimer = 1.5;
+            _stuckTimer = 0;
+        }
+        var overtakeGap = 22 + 14 * Aggression;
+        var followRoom = 9 - 4 * Aggression;
+
+        // --- Traffic: find car directly ahead ---
+        Car? ahead = null;
+        var aheadGap = double.MaxValue;
+        foreach (var other in cars)
+        {
+            if (other == car || other.InPitLane || other.GhostTimer > 0 || car.GhostTimer > 0) continue;
+            var gap = track.WrapS(other.TrackS - car.TrackS);
+            if (gap > 0 && gap < 40 && gap < aheadGap)
+            {
+                aheadGap = gap;
+                ahead = other;
+            }
+        }
+
+        var lineOffsetHere = track.LineOffsetAt(car.TrackS);
+        var maxLane = track.HalfWidth - 2.2;
+        if (ahead != null && !race.VscActive && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
+        {
+            // Pick the side with more room relative to the car ahead.
+            var left = ahead.Lateral - 3.8;
+            var right = ahead.Lateral + 3.8;
+            var leftOk = left > -maxLane;
+            var rightOk = right < maxLane;
+            double chosen;
+            if (leftOk && rightOk) chosen = Math.Abs(left - car.Lateral) < Math.Abs(right - car.Lateral) ? left : right;
+            else chosen = leftOk ? left : right;
+            _laneTarget = MathUtil.Clamp(chosen - lineOffsetHere, -2 * maxLane, 2 * maxLane);
+        }
+        else if (ahead == null || aheadGap > 40)
+        {
+            _laneTarget = 0;
+        }
+
+        // Blue flag on a straight: move over to the side away from the faster car (corners are driven normally).
+        var yielding = car.BlueFlagFor != null && race.OnStraight(car);
+        if (yielding)
+        {
+            // Move away from the faster car (it passes on the side it is already on).
+            var side = car.BlueFlagFor!.Lateral >= car.Lateral ? -1 : 1;
+            _laneTarget = side * maxLane - lineOffsetHere;
+        }
+
+        // Side awareness: keep a car's width of room from anyone alongside.
+        const double sideGap = 3.4;
+        foreach (var other in cars)
+        {
+            if (other == car || other.InPitLane || other.GhostTimer > 0 || car.GhostTimer > 0) continue;
+            var ds = track.WrapS(other.TrackS - car.TrackS + track.Length / 2) - track.Length / 2;
+            if (Math.Abs(ds) > 6.5) continue;
+            var desired = lineOffsetHere + _laneTarget;
+            var diff = desired - other.Lateral;
+            if (Math.Abs(diff) >= sideGap) continue;
+            var away = car.Lateral >= other.Lateral ? other.Lateral + sideGap : other.Lateral - sideGap;
+            if (Math.Abs(away) > maxLane) away = car.Lateral >= other.Lateral ? other.Lateral - sideGap : other.Lateral + sideGap;
+            _laneTarget = MathUtil.Clamp(away, -maxLane, maxLane) - lineOffsetHere;
+        }
+
+        _laneOffset = MathUtil.MoveTowards(_laneOffset, _laneTarget, 3.0 * dt);
+
+        // Moving over for the pit entry: wait (and drop back) while a car alongside is in the way,
+        // instead of squeezing it into the wall.
+        var pitApproach = car.PitRequested && track.DistanceToPitEntry(car.TrackS) < 300;
+        var pitBlocked = false;
+        if (pitApproach)
+        {
+            foreach (var other in cars)
+            {
+                if (other == car || other.InPitLane || other.GhostTimer > 0 || car.GhostTimer > 0) continue;
+                var ds = track.WrapS(other.TrackS - car.TrackS + track.Length / 2) - track.Length / 2;
+                if (Math.Abs(ds) < 7 && (other.Lateral - car.Lateral) * track.PitSign > 0) pitBlocked = true;
+            }
+        }
+
+        // --- Steering (pure pursuit) ---
+        var look = 7 + v * 0.32;
+        var targetS = car.TrackS + look;
+        var lat = MathUtil.Clamp(track.LineOffsetAt(targetS) + _laneOffset, -maxLane, maxLane);
+        if (pitApproach && !pitBlocked)
+            lat = track.PitSign * maxLane; // move over toward the pit entry side
+        var target = track.PointAt(targetS, lat);
+        var toTarget = target - car.Position;
+        var alpha = MathUtil.WrapAngle(toTarget.Angle - car.Heading);
+        var ld = Math.Max(toTarget.Length, 1);
+        var kappa = 2 * Math.Sin(alpha) / ld;
+        var desiredYaw = kappa * v;
+        var steer = desiredYaw / Physics.YawPerSteer(v);
+
+        // Random mistakes (mostly on easy)
+        _nextMistake -= dt;
+        if (_nextMistake <= 0)
+        {
+            _mistakeTimer = 0.4 + _rnd.NextDouble() * 0.5;
+            _mistakeSteer = (_rnd.NextDouble() - 0.5) * 0.8;
+            _nextMistake = MistakeInterval * (0.5 + _rnd.NextDouble());
+        }
+
+        if (_mistakeTimer > 0)
+        {
+            _mistakeTimer -= dt;
+            steer += _mistakeSteer;
+        }
+
+        car.Steer = MathUtil.Clamp(steer, -1, 1);
+
+        // --- Speed planning ---
+        var vsc = race.VscActive;
+        var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise)) * (vsc ? Physics.VscCornerFactor : 1);
+        var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise)) * 0.85;
+        var liftDist = v * Physics.AiLiftWindow;
+        var brakeDist = v * v / (2 * decel) + 20 + liftDist;
+        var startIdx = car.TrackIndex;
+        var steps = (int)(brakeDist / Track.Spacing) + 2;
+        var targetSpeed = Physics.TopSpeed * TopSpeedFactor * 1.2;
+        var liftSpeed = targetSpeed; // the same, but braking point moved ~1 s earlier: lift and coast there
+        var liftCornerSpeed = targetSpeed;
+        for (var k = 0; k < steps; k++)
+        {
+            var r = track.LineRadiusAtIndex(startIdx + k);
+            var vc = Math.Sqrt(maxLat * r);
+            var d = Math.Max(0, k * Track.Spacing - 4);
+            var allowed = Math.Sqrt(vc * vc + 2 * decel * d);
+            if (allowed < targetSpeed) targetSpeed = allowed;
+            var liftAllowed = Math.Sqrt(vc * vc + 2 * decel * Math.Max(0, d - liftDist));
+            if (liftAllowed < liftSpeed)
+            {
+                liftSpeed = liftAllowed;
+                liftCornerSpeed = vc;
+            }
+        }
+
+        if (car.Fuel <= 0) targetSpeed = Math.Min(targetSpeed, 12);
+        targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car
+
+        // Don't run into the back of a slower car we cannot pass yet.
+        // The car ahead is treated like a corner: we must be able to slow to its speed before reaching it.
+        if (ahead != null && Math.Abs(ahead.Lateral - car.Lateral) < 2.8 && ahead.Speed < car.Speed)
+        {
+            var room = Math.Max(0, aheadGap - followRoom);
+            targetSpeed = Math.Min(targetSpeed, Math.Sqrt(ahead.Speed * ahead.Speed + 2 * decel * room) - 0.3);
+        }
+
+        if (pitBlocked) targetSpeed = Math.Min(targetSpeed, car.Speed - 1.5);
+
+        // Blue flag on a straight: ease off so the faster car gets by quickly.
+        if (yielding)
+        {
+            var blue = car.BlueFlagFor!;
+            // Well below the faster car's speed so it closes in and gets by within a few seconds,
+            // but never crawling.
+            var yieldSpeed = Math.Min(Physics.TopSpeed * Physics.BlueFlagSpeedFactor, blue.Speed - Physics.BlueFlagSpeedMargin);
+            targetSpeed = Math.Min(targetSpeed, Math.Max(yieldSpeed, Physics.BlueFlagMinSpeed));
+            var behind = track.SignedDelta(car.TrackS, blue.TrackS);
+            // Right behind and in line: only lift, so the faster car isn't braked into.
+            _yieldGentle = behind < 15 && Math.Abs(blue.Lateral - car.Lateral) < 2.5;
+        }
+
+        // Level crossing: give way to a car that gets to the junction first.
+        if (track.HasLevelCrossing)
+        {
+            var near = track.NearCrossing(car.TrackS, 260);
+            if (near && !_nearJunction) _junctionCareless = _rnd.NextDouble() < JunctionMissChance; // new approach: look or not?
+            _nearJunction = near;
+            targetSpeed = Math.Min(targetSpeed, race.CrossingSpeedLimit(car, decel * 0.55, _junctionCareless));
+        }
+
+        // Start reaction: some drivers are quicker off the line than others.
+        if (race.Time < ReactionTime) targetSpeed = 0;
+
+        if (car.Speed > targetSpeed + 0.4)
+        {
+            _liftTimer = 0;
+            car.Throttle = 0;
+            car.Brake = MathUtil.Clamp((car.Speed - targetSpeed) / 4, 0.15, 1);
+            // Letting a car through: slow down firmly, never stamp on the brakes in front of it.
+            if (yielding) car.Brake = Math.Min(car.Brake, _yieldGentle ? 0.12 : Physics.BlueFlagMaxBrake);
+        }
+        else if (Lifting(car, track, liftSpeed, liftCornerSpeed, ahead != null && aheadGap / Math.Max(v, 20) < 1.0, dt))
+        {
+            // About a second before the braking point: off the throttle, the generator charges the battery.
+            car.Brake = 0;
+            car.Throttle = 0;
+        }
+        else
+        {
+            car.Brake = 0;
+            car.Throttle = MathUtil.Clamp((targetSpeed - car.Speed) / 3, 0.25, 1);
+        }
+
+        // Out lap (practice / qualifying) and cool-down lap: no hurry, keep out of the way of the cars still pushing.
+        var slowLap = car.Finished || race.IsOpenSession && !car.LapValid && !car.PitRequested;
+        if (slowLap) car.Throttle = Math.Min(car.Throttle, Physics.SlowLapThrottle);
+
+        // --- DRS ---
+        car.DrsRequested = car.DrsAllowed && !yielding && !slowLap;
+
+        // --- KERS: go all-in when attacking (down to an empty battery), otherwise manage the battery ---
+        var attacking = ahead != null && aheadGap / Math.Max(v, 20) < 1.0;
+        car.KersMode = slowLap ? 0
+            : attacking && car.KersBattery > 0 ? 3
+            : car.KersBattery > 0.6 ? 2
+            : car.KersBattery > 0.25 ? 1
+            : 0;
+
+        // --- Practice / qualifying: cut the run short when the fuel runs low or the car is badly damaged ---
+        if (race.IsOpenSession && !car.PitRequested && !car.InPitLane && !car.Finished)
+        {
+            var range = car.Fuel * Physics.FullTankRange / 0.9; // distance left at full throttle
+            var toEntry = track.DistanceToPitEntry(car.TrackS);
+            if (range < toEntry + 1.2 * track.Length || car.Damage > 0.3) car.PitRequested = true;
+        }
+
+        // --- Pit strategy ---
+        if (!race.IsOpenSession && !car.PitRequested && !car.InPitLane && !race.FlagOut)
+        {
+            var remaining = race.EstimateRemainingDistance(car);
+            var fuelNeeded = remaining / Physics.FullTankRange;
+            // Laps that will remain after the stop (the stop happens at the next line crossing).
+            var toEntry = track.DistanceToPitEntry(car.TrackS);
+            var lapsLeft = (remaining - toEntry) / track.Length;
+            var needFuel = car.Fuel < fuelNeeded && car.Fuel < 1.3 * track.Length / Physics.FullTankRange;
+            var needTyres = car.TyreWear > TyreLimit && lapsLeft >= 2;
+            // Heavy damage costs more per lap than the stop: get it fixed (not worth it on the last laps).
+            var needRepair = car.Damage > 0.3 && lapsLeft >= 2 || car.Damage > 0.6 && lapsLeft >= 1;
+            // Decide early enough to move over to the pit side before the entry.
+            if ((needFuel || needTyres || needRepair) && toEntry > 350 && toEntry < track.Length * 0.6)
+            {
+                car.PitRequested = true;
+                // Hard tyres for long remaining stints, softs for a short sprint to the end.
+                var softRange = 0.7 / (Physics.CompoundWear(TyreCompound.Soft) * 1.4);
+                car.NextCompound = remaining > softRange ? TyreCompound.Hard : TyreCompound.Soft;
+            }
+        }
+    }
+}

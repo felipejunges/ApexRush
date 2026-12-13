@@ -1,0 +1,30 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:ApexRush.ViewModels"
+             xmlns:c="using:ApexRush.Controls"
+             x:Class="ApexRush.Views.ControlsView"
+             x:DataType="vm:ControlsViewModel"
+             Background="#15171C">
+    <Grid RowDefinitions="Auto,*,Auto" Margin="20">
+        <DockPanel Margin="4,0,0,16">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
+                <TextBlock Text="GEARBOX" Foreground="#E8C547" FontWeight="Bold" VerticalAlignment="Center"/>
+                <RadioButton GroupName="guideGear" Content="Automatic" IsChecked="{Binding IsAuto}" Foreground="White"/>
+                <RadioButton GroupName="guideGear" Content="Manual" IsChecked="{Binding IsManual}" Foreground="White"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" Spacing="14">
+                <TextBlock Text="CONTROLS" FontSize="34" FontWeight="Black" Foreground="White"/>
+                <TextBlock Text="what every key does - press F1 during a session to see this again" Foreground="#8A8F9C"
+                           VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+            </StackPanel>
+        </DockPanel>
+
+        <Border Grid.Row="1" Background="#1F222A" CornerRadius="10" Padding="20">
+            <c:KeyboardGuideView ManualGearbox="{Binding IsManual}"/>
+        </Border>
+
+        <Button Grid.Row="2" Content="BACK" Command="{Binding BackCommand}" HorizontalAlignment="Right" Margin="0,16,0,0"
+                Width="180" Height="44" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                FontSize="18" FontWeight="Black" Background="#D7263D" Foreground="White"/>
+    </Grid>
+</UserControl>

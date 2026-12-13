@@ -1,0 +1,170 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:ApexRush.ViewModels"
+             xmlns:m="using:ApexRush.Models"
+             xmlns:c="using:ApexRush.Controls"
+             x:Class="ApexRush.Views.MenuView"
+             x:DataType="vm:MenuViewModel"
+             Background="#15171C">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.h1">
+            <Setter Property="FontSize" Value="34"/>
+            <Setter Property="FontWeight" Value="Black"/>
+            <Setter Property="Foreground" Value="White"/>
+        </Style>
+        <Style Selector="TextBlock.h2">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Foreground" Value="#E8C547"/>
+            <Setter Property="Margin" Value="0,14,0,6"/>
+        </Style>
+        <Style Selector="Border.panel">
+            <Setter Property="Background" Value="#1F222A"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="Padding" Value="16"/>
+        </Style>
+        <Style Selector="RadioButton">
+            <Setter Property="Margin" Value="0,0,14,0"/>
+        </Style>
+    </UserControl.Styles>
+
+    <Grid RowDefinitions="Auto,*" Margin="20">
+        <DockPanel Margin="4,0,0,16">
+            <Button DockPanel.Dock="Right" Content="⌨  CONTROLS" Command="{Binding ShowControlsCommand}" VerticalAlignment="Center"
+                    Height="40" Padding="18,0" FontSize="15" FontWeight="Bold" Background="#2C303A" Foreground="White"
+                    VerticalContentAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" Spacing="14">
+                <TextBlock Classes="h1" Text="APEX RUSH"/>
+                <TextBlock Text="top-down racing championship" Foreground="#8A8F9C" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+            </StackPanel>
+        </DockPanel>
+
+        <Grid Grid.Row="1" ColumnDefinitions="260,*,340" ColumnSpacing="16">
+            <!-- Track list -->
+            <Border Classes="panel" Padding="8">
+                <DockPanel>
+                    <TextBlock DockPanel.Dock="Top" Classes="h2" Text="SELECT TRACK" Margin="8,4,0,8"/>
+                    <ListBox ItemsSource="{Binding Tracks}" SelectedItem="{Binding SelectedTrack}" Background="Transparent">
+                        <ListBox.ItemTemplate>
+                            <DataTemplate x:DataType="m:TrackDefinition">
+                                <StackPanel Margin="2,4">
+                                    <TextBlock Text="{Binding Name}" FontWeight="Bold" FontSize="15"/>
+                                    <TextBlock Text="{Binding LengthText}" Foreground="#8A8F9C" FontSize="12"/>
+                                    <TextBlock Text="{Binding RecordText}" Foreground="#B48CFF" FontSize="12"/>
+                                </StackPanel>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                </DockPanel>
+            </Border>
+
+            <!-- Preview -->
+            <Border Grid.Column="1" Classes="panel">
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Top" Spacing="4" Margin="0,0,0,12">
+                        <TextBlock Text="{Binding SelectedTrack.Name}" FontSize="26" FontWeight="Bold" Foreground="White"/>
+                        <TextBlock Text="{Binding TrackInfo}" Foreground="#E8C547"/>
+                        <TextBlock Text="{Binding RecordInfo}" Foreground="#B48CFF"/>
+                        <TextBlock Text="{Binding SelectedTrack.Description}" Foreground="#B8BCC6" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0" Spacing="2">
+                        <TextBlock Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"
+                                   Text="Yellow line: start/finish · Cyan: DRS zone on the main straight. Cross the DRS detection line (just before it) 1.5s or less behind the car in front, and you may open DRS (SPACE) in the zone for +10% speed, from lap 1. KERS: braking charges the battery; it adds power when accelerating. Contact with other cars causes damage (less top speed) - only a pit stop fixes it. F3: debug overlay showing everything affecting your speed. M: sound on / off."/>
+                        <TextBlock Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"
+                                   Text="Controls: Arrows/WASD drive (manual gearbox: A/Z shift, arrows steer) · DOWN/S brake · X strong brake (stops shorter, but locks the tyres: marks and extra wear) · SPACE open DRS · SHIFT/CTRL KERS mode up/down (0 = save, 3 = max) · C KERS auto charge (also charges when off the throttle) · P request pit stop (then drive into the pit lane: a window asks for tyres, fuel and repairs; in the box P stops fuelling and releases the car) · T choose next tyre · H corner hints · +/- zoom · ESC pause"/>
+                    </StackPanel>
+                    <c:TrackPreview Track="{Binding SelectedTrack}" MinHeight="250"/>
+                </DockPanel>
+            </Border>
+
+            <!-- Settings -->
+            <Border Grid.Column="2" Classes="panel">
+                <DockPanel>
+                    <Button DockPanel.Dock="Bottom" Content="{Binding StartButtonText}" Command="{Binding StartRaceCommand}"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" Height="52"
+                            FontSize="20" FontWeight="Black" Background="#D7263D" Foreground="White" Margin="0,16,0,0"/>
+                    <ScrollViewer>
+                        <StackPanel>
+                            <TextBlock Classes="h2" Text="SESSION" Margin="0,0,0,6"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="session" Content="Race" IsChecked="{Binding IsRaceSession}"/>
+                                <RadioButton GroupName="session" Content="Practice" IsChecked="{Binding IsPractice}"/>
+                            </StackPanel>
+                            <TextBlock Text="Free practice: no time limit, ESC to leave. Everyone starts in the pits; the computer drivers do runs of a few laps and come back in."
+                                       IsVisible="{Binding IsPractice}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+
+                            <TextBlock Classes="h2" Text="AI DIFFICULTY"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="diff" Content="Easy" IsChecked="{Binding IsEasy}"/>
+                                <RadioButton GroupName="diff" Content="Medium" IsChecked="{Binding IsMedium}"/>
+                                <RadioButton GroupName="diff" Content="Hard" IsChecked="{Binding IsHard}"/>
+                            </StackPanel>
+
+                            <TextBlock Classes="h2" Text="OPPONENTS"/>
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding OpponentsText}" VerticalAlignment="Center" Width="100" TextAlignment="Right"/>
+                                <Slider Minimum="1" Maximum="21" TickFrequency="1" IsSnapToTickEnabled="True" Value="{Binding Opponents}"/>
+                            </DockPanel>
+
+                            <StackPanel IsVisible="{Binding IsRaceSession}">
+                            <TextBlock Classes="h2" Text="START POSITION"/>
+                            <WrapPanel>
+                                <RadioButton GroupName="start" Content="First" IsChecked="{Binding IsStartFirst}"/>
+                                <RadioButton GroupName="start" Content="Middle" IsChecked="{Binding IsStartMiddle}"/>
+                                <RadioButton GroupName="start" Content="Last" IsChecked="{Binding IsStartLast}"/>
+                                <RadioButton GroupName="start" Content="Random" IsChecked="{Binding IsStartRandom}"/>
+                                <RadioButton GroupName="start" Content="Qualify" IsChecked="{Binding IsStartQualify}"/>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding QualifyingInfo}" IsVisible="{Binding IsStartQualify}"
+                                       Foreground="#E8C547" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+
+                            <TextBlock Classes="h2" Text="RACE LENGTH"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="mode" Content="Laps" IsChecked="{Binding IsLapsMode}"/>
+                                <RadioButton GroupName="mode" Content="Time (minutes)" IsChecked="{Binding IsTimeMode}"/>
+                            </StackPanel>
+                            <NumericUpDown Value="{Binding Laps}" Minimum="1" Maximum="99" Increment="1" FormatString="0"
+                                           IsVisible="{Binding IsLapsMode}" Margin="0,8,0,0"/>
+                            <NumericUpDown Value="{Binding Minutes}" Minimum="1" Maximum="120" Increment="1" FormatString="0"
+                                           IsVisible="{Binding IsTimeMode}" Margin="0,8,0,0"/>
+                            </StackPanel>
+
+                            <TextBlock Classes="h2" Text="GEARBOX"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="gearbox" Content="Automatic" IsChecked="{Binding IsAutomatic}"/>
+                                <RadioButton GroupName="gearbox" Content="Manual" IsChecked="{Binding IsManual}"/>
+                            </StackPanel>
+                            <TextBlock Text="Manual: A shift up · Z shift down · steer with the arrow keys. Too high a gear pulls weakly; at the limiter the engine cuts out."
+                                       IsVisible="{Binding IsManual}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+
+                            <TextBlock Classes="h2" Text="DRIVING AIDS"/>
+                            <CheckBox Content="Braking guide (braking zone and target speed before corners)" IsChecked="{Binding BrakingGuide}"/>
+                            <TextBlock Text="H turns it on or off while driving." Foreground="#8A8F9C" FontSize="12" Margin="0,2,0,0"/>
+
+                            <TextBlock Classes="h2" Text="SOUND"/>
+                            <CheckBox Content="Car sounds (engines, tyres, impacts)" IsChecked="{Binding CarSound}"/>
+                            <TextBlock Text="M turns it on or off while driving." Foreground="#8A8F9C" FontSize="12" Margin="0,2,0,0"/>
+
+                            <TextBlock Classes="h2" Text="STARTING TYRES"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="tyre" IsChecked="{Binding IsSoft}">
+                                    <TextBlock><Run Text="Soft" Foreground="#FF5555" FontWeight="Bold"/><Run Text=" fast, wears quickly"/></TextBlock>
+                                </RadioButton>
+                            </StackPanel>
+                            <RadioButton GroupName="tyre" IsChecked="{Binding IsHardTyre}">
+                                <TextBlock><Run Text="Hard" FontWeight="Bold"/><Run Text=" slower, lasts longer"/></TextBlock>
+                            </RadioButton>
+
+                            <TextBlock Classes="h2" Text="STARTING FUEL"/>
+                            <DockPanel>
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding FuelText}" VerticalAlignment="Center" Width="50" TextAlignment="Right"/>
+                                <Slider Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding StartFuel}"/>
+                            </DockPanel>
+                            <TextBlock Text="{Binding FuelHint}" IsVisible="{Binding IsRaceSession}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </ScrollViewer>
+                </DockPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>
