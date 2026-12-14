@@ -500,7 +500,7 @@ public sealed class RaceCanvas : Control
 
     /// <summary>
     /// Red rear light (in car space, behind the wing): slow blink = accelerating without KERS (battery empty or
-    /// mode 0), fast blink = auto charging (off both pedals). Off otherwise.
+    /// mode 0), fast blink = auto charging (off the throttle). Off otherwise.
     /// </summary>
     private void DrawRearLight(DrawingContext ctx, Car car)
     {

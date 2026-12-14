@@ -99,7 +99,7 @@ public static class Physics
     /// <summary>Battery fraction recovered per second of full braking at speed.</summary>
     public const double KersChargeRate = 0.25;
 
-    /// <summary>Auto charge, off both pedals: battery fraction recovered per second (at speed).</summary>
+    /// <summary>Auto charge, off the throttle: battery fraction recovered per second (at speed), on top of the brake charge.</summary>
     public const double KersCoastChargeRate = 0.12;
 
     /// <summary>Extra deceleration (m/s²) from the generator while auto charging off the throttle.</summary>
@@ -436,11 +436,11 @@ public sealed class Car
 
     /// <summary>
     /// Auto charge (toggled with C): the generator also recharges, and slows the car, whenever the driver is
-    /// off the throttle. When off, KERS only charges under braking.
+    /// off the throttle, braking included (both charges add up). When off, KERS only charges under braking.
     /// </summary>
     public bool AutoCharge { get; set; } = true;
 
-    /// <summary>Auto charge is harvesting right now (off both pedals).</summary>
+    /// <summary>Auto charge is harvesting right now (off the throttle, coasting or braking).</summary>
     public bool KersCoastHarvesting { get; private set; }
 
     // Pit
@@ -645,12 +645,14 @@ public sealed class Car
         var kersShare = (double)KersMode / Physics.KersMaxMode;
         KersDeploying = kersShare > 0 && KersBattery > 0 && throttle > 0.5 && Speed < top && !InPitLane && !Finished;
         KersCharging = brake > 0 && Speed > 5 && KersBattery < 1;
-        // Auto charge: off both pedals, the generator slows the car and recharges the battery.
-        KersCoastHarvesting = AutoCharge && throttle == 0 && brake == 0 && Speed > 5 && KersBattery < 1 && !InPitLane;
+        // Auto charge: off the throttle, the generator recharges the battery (and slows the car when coasting).
+        // Under braking it keeps harvesting on top of the brake charge; its extra drag only applies when coasting
+        // (under braking the brakes already slow the car, so braking distances stay the same).
+        KersCoastHarvesting = AutoCharge && throttle == 0 && Speed > 5 && KersBattery < 1 && !InPitLane;
         if (KersCoastHarvesting)
         {
             KersBattery = Math.Min(1, KersBattery + Physics.KersCoastChargeRate * Math.Min(1, Speed / 30) * dt);
-            accel -= Physics.KersCoastDecel;
+            if (brake == 0) accel -= Physics.KersCoastDecel;
             KersCharging = true;
         }
         if (KersDeploying) KersBattery = Math.Max(0, KersBattery - kersShare / Physics.KersFullDeployTime * dt);
@@ -667,7 +669,7 @@ public sealed class Car
         dbg.OffTrackTop = OffTrack ? 0.42 : 1;
         dbg.FuelEmpty = EngineStopped;
         dbg.PitLimiter = InPitLane;
-        dbg.KersHarvest = KersCoastHarvesting ? Physics.KersCoastDecel : 0;
+        dbg.KersHarvest = KersCoastHarvesting && brake == 0 ? Physics.KersCoastDecel : 0;
         dbg.Throttle = throttle;
         dbg.Kers = kers;
         dbg.Drs = DrsOpen ? Physics.DrsAccelFactor : 1;
