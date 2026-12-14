@@ -593,7 +593,7 @@ public sealed class Track
     public bool InDrsZone(double s) => WrapS(s - DrsZoneStart) < DrsZoneLength;
 
     /// <summary>Finds the closest sample to <paramref name="p"/>, searching around <paramref name="hint"/>.</summary>
-    public int FindNearest(Vec2 p, int hint, int window = 40)
+    public int FindNearest(Vec2 p, int hint, int window = 40, bool allowGlobal = true)
     {
         var best = -1;
         var bestD = double.MaxValue;
@@ -608,7 +608,7 @@ public sealed class Track
             }
         }
 
-        if (bestD > Width * Width * 9)
+        if (allowGlobal && bestD > Width * Width * 9)
         {
             for (var i = 0; i < Count; i++)
             {

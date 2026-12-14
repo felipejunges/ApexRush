@@ -159,20 +159,21 @@ public sealed class AiDriver
         _form = MathUtil.MoveTowards(_form, _formTarget, 0.004 * dt);
     }
 
-    private double _stuckTimer;
+
+    /// <summary>Red-flag restart: forget the lane, lift and mistake in progress.</summary>
+    public void Restart()
+    {
+        _laneOffset = _laneTarget = 0;
+        _liftTimer = _liftWindowTime = _mistakeTimer = 0;
+        _liftUsed = false;
+    }
 
     public void Drive(Car car, Track track, IReadOnlyList<Car> cars, double dt, Race race)
     {
         var v = Math.Max(car.Speed, 0.1);
         UpdateForm(dt);
 
-        // Safety net: if wedged against another car for a while, let it pass through for a moment.
-        _stuckTimer = race.Time > 3 && !car.InPitLane && car.Throttle > 0.5 && car.Speed < 3 ? _stuckTimer + dt : 0;
-        if (_stuckTimer > 2)
-        {
-            car.GhostTimer = 1.5;
-            _stuckTimer = 0;
-        }
+        // Wedged against another car: no ghosting any more - the race strands the cars and tows them (Race.UpdateStranded).
         var overtakeGap = 22 + 14 * Aggression;
         var followRoom = 9 - 4 * Aggression;
 
@@ -192,7 +193,7 @@ public sealed class AiDriver
 
         var lineOffsetHere = track.LineOffsetAt(car.TrackS);
         var maxLane = track.HalfWidth - 2.2;
-        if (ahead != null && !race.VscActive && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
+        if (ahead != null && !race.VscActive && !race.RedFlag && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
         {
             // Pick the side with more room relative to the car ahead.
             var left = ahead.Lateral - 3.8;
@@ -216,6 +217,25 @@ public sealed class AiDriver
             // Move away from the faster car (it passes on the side it is already on).
             var side = car.BlueFlagFor!.Lateral >= car.Lateral ? -1 : 1;
             _laneTarget = side * maxLane - lineOffsetHere;
+        }
+
+        // Stranded car ahead (double yellow): move to the side of the track with room to get past it.
+        var stuck = race.StrandedAhead(car, Physics.StuckCarWarningDistance, out var stuckGap);
+        if (stuck != null && !yielding)
+        {
+            const double clearance = 3.8;
+            var lineThere = track.LineOffsetAt(stuck.TrackS);
+            if (Math.Abs(lineThere + _laneTarget - stuck.Lateral) < clearance)
+            {
+                var left = stuck.Lateral - clearance;
+                var right = stuck.Lateral + clearance;
+                var leftOk = left > -maxLane;
+                var rightOk = right < maxLane;
+                var chosen = leftOk && rightOk
+                    ? Math.Abs(left - car.Lateral) < Math.Abs(right - car.Lateral) ? left : right
+                    : leftOk ? left : rightOk ? right : stuck.Lateral >= 0 ? -maxLane : maxLane;
+                _laneTarget = chosen - lineThere;
+            }
         }
 
         // Side awareness: keep a car's width of room from anyone alongside.
@@ -262,6 +282,10 @@ public sealed class AiDriver
         var kappa = 2 * Math.Sin(alpha) / ld;
         var desiredYaw = kappa * v;
         var steer = desiredYaw / Physics.YawPerSteer(v);
+        // Facing the wrong way (after a spin): pure pursuit fades out when the target is beside or behind the car -
+        // full lock towards it, slowly, to turn around and rejoin.
+        var turningAround = Math.Abs(alpha) > Math.PI / 3;
+        if (turningAround) steer = Math.Sign(alpha);
 
         // Random mistakes (mostly on easy)
         _nextMistake -= dt;
@@ -307,7 +331,12 @@ public sealed class AiDriver
         }
 
         if (car.Fuel <= 0) targetSpeed = Math.Min(targetSpeed, 12);
-        targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car
+        if (turningAround) targetSpeed = Math.Min(targetSpeed, 12);
+        targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car / red flag
+
+        // Double yellow: slow enough to get past the stranded car safely (and to stop if the way is blocked).
+        if (stuck != null)
+            targetSpeed = Math.Min(targetSpeed, Math.Sqrt(Physics.StuckCarPassSpeed * Physics.StuckCarPassSpeed + 2 * decel * Math.Max(0, stuckGap - 30)));
 
         // Don't run into the back of a slower car we cannot pass yet.
         // The car ahead is treated like a corner: we must be able to slow to its speed before reaching it.
@@ -342,7 +371,7 @@ public sealed class AiDriver
         }
 
         // Start reaction: some drivers are quicker off the line than others.
-        if (race.Time < ReactionTime) targetSpeed = 0;
+        if (race.Time - race.GreenAt < ReactionTime) targetSpeed = 0;
 
         if (car.Speed > targetSpeed + 0.4)
         {

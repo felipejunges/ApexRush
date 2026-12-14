@@ -136,8 +136,7 @@ public sealed class Race
             }
             else
             {
-                var s = -(14 + g * 8.5);
-                var lateral = (g % 2 == 0 ? -1 : 1) * Math.Min(3.5, Track.HalfWidth - 2.5);
+                var (s, lateral) = GridSlot(g);
                 car.PlaceAt(Track, s, lateral, s);
             }
         }
@@ -159,6 +158,10 @@ public sealed class Race
 
         Standings = Cars.ToList();
     }
+
+    /// <summary>Grid slot <paramref name="g"/> (0 = pole): lap distance behind the line and lateral offset.</summary>
+    private (double S, double Lateral) GridSlot(int g) =>
+        (-(14 + g * 8.5), (g % 2 == 0 ? -1 : 1) * Math.Min(3.5, Track.HalfWidth - 2.5));
 
     private List<DriverEntry> GenerateField(RaceSettings settings)
     {
@@ -401,7 +404,13 @@ public sealed class Race
     public CornerAdvice PlayerAdvice { get; private set; }
 
     /// <summary>Number of red start lights currently lit (0-5); -1 after the start.</summary>
-    public int Lights => State != RaceState.Countdown ? -1 : Math.Min(5, (int)(CountdownTime / 0.8));
+    public int Lights => State != RaceState.Countdown ? -1 : Math.Min(5, (int)((CountdownTime - _lightsFrom) / 0.8));
+
+    /// <summary>Race time of the latest green light (0, or the red-flag restart).</summary>
+    public double GreenAt { get; private set; }
+
+    // CountdownTime when the current start sequence began (it accumulates over the start and every restart).
+    private double _lightsFrom;
 
     public double TimeRemaining => Settings.Session switch
     {
@@ -471,9 +480,10 @@ public sealed class Race
         if (State == RaceState.Countdown)
         {
             CountdownTime += dt;
-            if (CountdownTime >= 4.0 + _startHold)
+            if (CountdownTime - _lightsFrom >= 4.0 + _startHold)
             {
                 State = RaceState.Running;
+                GreenAt = Time;
                 Message("GO! GO! GO!", Color.FromRgb(80, 255, 80), 1.5);
             }
 
@@ -498,7 +508,8 @@ public sealed class Race
             HitWalls(car);
             car.RecordCheckpoints(Time);
             UpdateDrs(car, prevS);
-            if (crossed)
+            // Towed past the line: the lap only counts once the tow penalty has been served.
+            if (crossed && !RedFlag && car.Pit != PitPhase.TowPenalty)
             {
                 if (IsOpenSession) OnSessionLap(car);
                 else OnLapCompleted(car);
@@ -513,6 +524,14 @@ public sealed class Race
             HitWalls(car); // a car pushed into the barrier by another one
             UpdateStranded(car, dt);
         }
+
+        CheckPileUp(dt);
+        if (RedFlag && Time - _redFlagAt >= Physics.RedFlagStopTime)
+        {
+            RestartAfterRedFlag();
+            return;
+        }
+        UpdateStuckCarWarning();
 
         if (!IsOpenSession && Settings.Mode == RaceMode.Time && !_timeExpired && Time >= Settings.Minutes * 60)
         {
@@ -641,8 +660,8 @@ public sealed class Race
             // Detection line before the zone: the time gap to the car ahead decides (from lap 1 on).
             var gap = TimeGapToCarAhead(car);
             car.DrsAllowed = IsOpenSession
-                ? !FlagOut && !car.InPitLane && !VscActive // practice / qualifying: DRS free to use in the zone
-                : !FlagOut && !car.InPitLane && !VscActive && gap <= DrsGapSeconds;
+                ? !FlagOut && !car.InPitLane && !VscActive && !RedFlag // practice / qualifying: DRS free to use in the zone
+                : !FlagOut && !car.InPitLane && !VscActive && !RedFlag && gap <= DrsGapSeconds;
             if (IsOpenSession) return;
             if (car.IsPlayer && car.DrsAllowed)
                 Message($"DRS ENABLED ({gap:0.0}s) - press SPACE in the DRS zone", Color.FromRgb(80, 220, 255), 2.5);
@@ -720,9 +739,13 @@ public sealed class Race
         var lapTime = Time - car.LapStartTime;
         car.LastLap = lapTime;
         car.LapStartTime = Time;
-        var best = double.IsNaN(car.BestLap) || lapTime < car.BestLap;
+        // A lap the tow truck helped with is not timed.
+        var timed = (car.LapsCompleted - 1) * Track.Length >= car.UntimedUntil;
+        var best = timed && (double.IsNaN(car.BestLap) || lapTime < car.BestLap);
         if (best) car.BestLap = lapTime;
-        if (car.IsPlayer)
+        if (car.IsPlayer && !timed)
+            Message($"Lap {car.LapsCompleted} (towed - not timed)", Color.FromRgb(255, 160, 60));
+        else if (car.IsPlayer)
         {
             Message($"Lap {car.LapsCompleted}: {MathUtil.FormatTime(lapTime)}{(best ? "  (personal best)" : "")}", best ? Color.FromRgb(120, 255, 120) : Color.FromRgb(255, 255, 255));
             CheckTrackRecord(car, lapTime);
@@ -843,6 +866,17 @@ public sealed class Race
             case PitPhase.Service:
                 UpdateService(car, dt);
                 break;
+            case PitPhase.TowPenalty:
+                car.Throttle = 0;
+                car.Brake = 1;
+                car.Steer = 0;
+                car.PitTimer += dt;
+                if (car.PitTimer >= car.TowPenaltyTime)
+                {
+                    car.Pit = PitPhase.ToExit;
+                    if (car.IsPlayer) Message("Penalty served - go!", Color.FromRgb(80, 255, 80), 2.5);
+                }
+                break;
             case PitPhase.Garage:
                 car.Throttle = 0;
                 car.Brake = 1;
@@ -855,6 +889,8 @@ public sealed class Race
                 if (s >= Track.PitExitS - 1)
                 {
                     car.Pit = PitPhase.None;
+                    if (car.TowPenaltyTime > 0) car.TowPenaltyTime = 0; // towed: same tyres, same stint
+                    else car.StintStartLap = car.LapsCompleted;
                     car.GhostTimer = 1.5;
                     return;
                 }
@@ -1129,6 +1165,17 @@ public sealed class Race
     /// </summary>
     private void UpdateVsc(double dt)
     {
+        if (RedFlag)
+        {
+            _vsc = VscPhase.None;
+            foreach (var c in Cars)
+            {
+                c.DrsAllowed = false;
+                c.SpeedCap = c.InPitLane ? double.PositiveInfinity : Math.Max(0, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.RedFlagSlowRate * dt);
+            }
+            return;
+        }
+
         var stranded = Cars.Any(c => c.Stranded && !c.Finished);
         switch (_vsc)
         {
@@ -1183,8 +1230,18 @@ public sealed class Race
             var vn = Vec2.Dot(car.Velocity, n);
             if (vn <= 0) continue;
             var vt = car.Velocity - n * vn;
-            car.Speed = vt.Length * Physics.WallScrape;
-            if (vt.Length > 2) car.Heading = vt.Angle;
+            if (vn < Physics.ReboundMinImpact)
+            {
+                // Glancing: scrape along the wall, turned parallel to it.
+                if (vt.Length > 2) car.Heading = vt.Angle;
+                car.SetVelocity(vt * Physics.WallScrape);
+            }
+            else
+            {
+                // A real hit: bounce off, and the corner that hit the wall spins the car.
+                var corner = car.Forward * (axle * Math.Sign(Vec2.Dot(car.Forward, n))) + n * Physics.CarRadius;
+                car.ApplyImpact(-n * (vn * (1 + Physics.WallRestitution)) - vt * (1 - Physics.WallScrape), corner);
+            }
             if (newContact && vn > 2) ContactStarted?.Invoke(car, car, vn);
             var hit = Math.Min(Physics.MaxDamagePerHit, Physics.WallDamageFactor * Physics.ImpactDamage(vn));
             if (hit <= 0) continue;
@@ -1201,7 +1258,7 @@ public sealed class Race
     /// <summary>A car crawling against a wall for a while is stranded; the marshals recover it after a few seconds.</summary>
     private void UpdateStranded(Car car, double dt)
     {
-        if (car.InPitLane || State != RaceState.Running)
+        if (car.InPitLane || State != RaceState.Running || RedFlag)
         {
             car.StuckTimer = 0;
             return;
@@ -1209,21 +1266,84 @@ public sealed class Race
 
         if (car.Stranded)
         {
-            if (Time - car.StrandedAt >= Physics.MarshalRecoveryTime) RecoverCar(car);
+            if (car.TowRequired ? Time - car.StrandedAt >= Physics.TowDelay : Time - car.StrandedAt >= Physics.MarshalRecoveryTime)
+            {
+                if (car.TowRequired) TowToPit(car);
+                else RecoverCar(car);
+            }
             return;
         }
 
         var atWall = Time - car.LastWallContact < 1.0;
-        car.StuckTimer = atWall && car.Speed < Physics.StuckSpeed ? car.StuckTimer + dt : 0;
+        var atCar = Time - car.LastCarContact < 1.0;
+        car.StuckTimer = (atWall || atCar) && car.Velocity.Length < Physics.StuckSpeed ? car.StuckTimer + dt : 0;
         if (car.StuckTimer < Physics.StuckTime) return;
         car.Stranded = true;
         car.StrandedAt = Time;
         car.StuckTimer = 0;
-        car.GhostTimer = 1e9; // the others drive past (and through) the wreck
+        car.GhostTimer = 0; // a solid obstacle: the others are warned and have to drive around it
+        // Wedged against another car: the tow truck comes (with a penalty). Only against a wall: the marshals push it back.
+        car.TowRequired = atCar;
+        var other = car.LastCarContactWith?.Name ?? "another car";
+        if (car.TowRequired)
+            Message(car.IsPlayer
+                    ? $"STUCK WITH {other.ToUpperInvariant()} - towed to the pits in {Physics.TowDelay:0}s (penalty)"
+                    : $"{car.Name} is stuck with {other} - tow truck on the way",
+                car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 3);
+        else
+            Message(car.IsPlayer
+                    ? $"STUCK IN THE WALL - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s"
+                    : $"{car.Name} is stuck in the wall",
+                car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 3);
+    }
+
+    /// <summary>Times a car was towed in this race.</summary>
+    public int TowCount { get; private set; }
+
+    /// <summary>
+    /// Seconds <paramref name="car"/> would need from lap distance <paramref name="s"/> to its pit box: to the pit
+    /// entry at its race pace, then down the pit lane at the limiter. Also returns that distance along the lap.
+    /// </summary>
+    public double TimeToPitBox(Car car, double s, out double distance)
+    {
+        var boxS = Track.PitBoxS(car.PitBox);
+        var toEntry = Track.DistanceToPitEntry(s);
+        var lane = Math.Max(0, boxS - Track.PitEntryS);
+        distance = toEntry + lane;
+        var lap = !double.IsNaN(car.BestLap) ? car.BestLap
+            : Cars.Where(c => !double.IsNaN(c.BestLap)).Select(c => c.BestLap).DefaultIfEmpty(Track.Length / 40).Average();
+        return toEntry / (Track.Length / lap) + lane / Physics.PitSpeedLimit;
+    }
+
+    /// <summary>
+    /// The tow truck takes the car to its pit box, where it is held for <see cref="Physics.TowPenaltyFactor"/> times the
+    /// time it would have needed to drive there. Its race distance moves on to the box; if that is past the line, the lap
+    /// is completed only when the penalty has been served, and it is not timed.
+    /// </summary>
+    private void TowToPit(Car car)
+    {
+        car.PitBox = Cars.IndexOf(car) % Track.PitBoxCount;
+        var drive = TimeToPitBox(car, car.TrackS, out var distance);
+        car.TowedFrom = car.Progress;
+        var progress = car.Progress + distance;
+        car.PlaceAt(Track, Track.PitBoxS(car.PitBox), Track.PitBoxLateral, progress);
+        car.UntimedUntil = progress;
+        car.Stranded = false;
+        car.TowRequired = false;
+        car.StuckTimer = 0;
+        car.LastWallContact = car.LastCarContact = double.NegativeInfinity;
+        car.GhostTimer = 0;
+        car.DrsAllowed = false;
+        car.BlueFlagFor = null;
+        car.Pit = PitPhase.TowPenalty;
+        car.PitTimer = 0;
+        car.TowPenaltyTime = Math.Max(1, Physics.TowPenaltyFactor * drive);
+        car.Tows++;
+        TowCount++;
         Message(car.IsPlayer
-                ? $"STUCK IN THE WALL - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s"
-                : $"{car.Name} is stuck in the wall",
-            car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 3);
+                ? $"TOWED TO THE PITS - penalty {car.TowPenaltyTime:0.0}s ({Physics.TowPenaltyFactor:0}x the {drive:0.0}s drive)"
+                : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s penalty",
+            car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), 4);
     }
 
     private static void WaitForMarshals(Car car)
@@ -1245,6 +1365,118 @@ public sealed class Race
         // A ghost until the track is clear around it (see ResolveCollisions); finished cars stay ghosts.
         car.GhostTimer = car.Finished ? 1e9 : 2;
         if (car.IsPlayer) Message("Back on track - go!", Color.FromRgb(80, 255, 80), 2);
+    }
+
+    /// <summary>The nearest stranded car (other than <paramref name="car"/>) ahead within <paramref name="range"/> m, or alongside.</summary>
+    public Car? StrandedAhead(Car car, double range, out double gap)
+    {
+        Car? found = null;
+        gap = double.PositiveInfinity;
+        if (car.InPitLane) return null;
+        foreach (var o in Cars)
+        {
+            if (o == car || !o.Stranded || o.InPitLane) continue;
+            var ds = Track.SignedDelta(o.TrackS, car.TrackS);
+            if (ds < -6 || ds > range || ds >= gap) continue;
+            gap = ds;
+            found = o;
+        }
+
+        return found;
+    }
+
+    /// <summary>Double yellow for the player: a stranded car ahead (null if none) and how far ahead it is (m).</summary>
+    public Car? PlayerStuckCarAhead { get; private set; }
+
+    public double PlayerStuckCarGap { get; private set; }
+
+    private void UpdateStuckCarWarning()
+    {
+        var p = Player;
+        var gap = double.NaN;
+        PlayerStuckCarAhead = p.Finished || p.Stranded || RedFlag ? null : StrandedAhead(p, Physics.StuckCarWarningDistance, out gap);
+        PlayerStuckCarGap = PlayerStuckCarAhead != null ? Math.Max(0, gap) : double.NaN;
+    }
+
+    // ------------------------------------------------------------------ red flag
+
+    /// <summary>Red flag: the race is suspended, every car stops, then the field is put back on the grid.</summary>
+    public bool RedFlag { get; private set; }
+
+    /// <summary>Times the red flag came out in this race.</summary>
+    public int RedFlagCount { get; private set; }
+
+    private double _redFlagAt;
+    private double _pileUpTimer;
+
+    /// <summary>
+    /// A stranded car that has caused a pile-up (several cars stopped around it) brings out the red flag.
+    /// Races only, and never once the chequered flag is out.
+    /// </summary>
+    private void CheckPileUp(double dt)
+    {
+        if (IsOpenSession || RedFlag || FlagOut || State != RaceState.Running)
+        {
+            _pileUpTimer = 0;
+            return;
+        }
+
+        Car? cause = null;
+        foreach (var s in Cars)
+        {
+            if (!s.Stranded || s.Finished) continue;
+            var stopped = 1; // the stranded car itself
+            foreach (var o in Cars)
+            {
+                if (o == s || o.InPitLane || o.Finished || o.Speed >= Physics.PileUpSpeed) continue;
+                if ((o.Position - s.Position).Length >= Physics.PileUpRadius) continue;
+                if (Track.HasBridge && Math.Abs(Track.SignedDelta(o.TrackS, s.TrackS)) > 60) continue; // other level
+                stopped++;
+            }
+
+            if (stopped >= Physics.PileUpCars) cause = s;
+        }
+
+        _pileUpTimer = cause != null ? _pileUpTimer + dt : 0;
+        if (_pileUpTimer < Physics.PileUpTime) return;
+
+        _pileUpTimer = 0;
+        RedFlag = true;
+        RedFlagCount++;
+        _redFlagAt = Time;
+        Message($"RED FLAG - pile-up at {cause!.Name}'s car! Race suspended, return to the grid", Color.FromRgb(255, 60, 60), 5);
+    }
+
+    /// <summary>
+    /// After the red flag: the field lines up on the grid in the order of the last lap completed (laps first, then
+    /// who crossed the line first; nobody yet: the starting grid) and the race restarts from the lights. Each car
+    /// keeps its laps; the run to the line does not count as a lap, like at the start.
+    /// </summary>
+    private void RestartAfterRedFlag()
+    {
+        var order = Cars.Where(c => !c.Finished)
+            .OrderByDescending(c => c.LapsCompleted)
+            .ThenBy(c => c.LapStartTime)
+            .ThenBy(c => c.Number)
+            .ToList();
+        for (var g = 0; g < order.Count; g++)
+        {
+            var (s, lateral) = GridSlot(g);
+            var c = order[g];
+            c.PlaceOnGridForRestart(Track, s, lateral, c.LapsCompleted * Track.Length + s, Time);
+        }
+
+        RedFlag = false;
+        _vsc = VscPhase.None;
+        _pileUpTimer = 0;
+        _playerWasInEntryGate = false;
+        _contactSeen.Clear();
+        _contactPeak.Clear();
+        PlayerStuckCarAhead = null;
+        State = RaceState.Countdown;
+        _lightsFrom = CountdownTime;
+        UpdateStandings();
+        Message($"RESTART - you line up P{PositionOf(Player)}. Wait for the lights!", Color.FromRgb(255, 220, 80), 5);
     }
 
     private void ResolveCollisions()
@@ -1300,6 +1532,9 @@ public sealed class Race
     /// <summary>Bodywork damage: the hardest impact of a contact counts, sustained rubbing adds nothing more.</summary>
     private void RegisterContact(Car a, Car b, double impact)
     {
+        a.LastCarContact = b.LastCarContact = Time;
+        a.LastCarContactWith = b;
+        b.LastCarContactWith = a;
         var key = (Math.Min(a.Number, b.Number), Math.Max(a.Number, b.Number));
         var newContact = !_contactSeen.TryGetValue(key, out var seen) || Time - seen > 0.5;
         _contactSeen[key] = Time;
@@ -1341,11 +1576,24 @@ public sealed class Race
 
         var rel = Vec2.Dot(b.Velocity - a.Velocity, n);
         if (rel >= 0) return 0;
-        // Inelastic impulse along the contact normal, projected back onto each car's heading.
-        var va = a.Velocity + n * (rel * 0.6);
-        var vb = b.Velocity - n * (rel * 0.6);
-        a.Speed = Math.Max(0, Vec2.Dot(va, a.Forward));
-        b.Speed = Math.Max(0, Vec2.Dot(vb, b.Forward));
+        var closing = -rel;
+        if (closing < Physics.BounceMinClosing)
+        {
+            // Just rubbing: inelastic impulse along the contact normal, projected back onto each car's heading.
+            var va = a.Velocity + n * (rel * 0.6);
+            var vb = b.Velocity - n * (rel * 0.6);
+            a.Speed = Math.Max(0, Vec2.Dot(va, a.Forward));
+            b.Speed = Math.Max(0, Vec2.Dot(vb, b.Forward));
+        }
+        else
+        {
+            // A real contact: the cars bounce apart (always noticeably), and a hard blow off the centre line spins them.
+            var separation = Math.Max(Physics.CarRestitution * closing, Math.Min(Physics.CarMinBounce, 3 * closing));
+            var j = (closing + separation) / 2; // velocity change of each car along the contact normal
+            var spin = closing >= Physics.SpinMinImpact;
+            a.ApplyImpact(n * -j, spin ? a.Forward * offA + n * r : Vec2.Zero);
+            b.ApplyImpact(n * j, spin ? b.Forward * offB - n * r : Vec2.Zero);
+        }
         var damage = Math.Max(0, Math.Abs(rel) - 6) * 0.004; // only real impacts hurt the tyres
         a.TyreWear = Math.Min(1, a.TyreWear + damage);
         b.TyreWear = Math.Min(1, b.TyreWear + damage);
@@ -1371,8 +1619,14 @@ public sealed class Race
             .ToList();
     }
 
-    /// <summary>Race distance that counts for the classification: frozen at the line once a car has finished.</summary>
-    public double ClassifiedDistance(Car c) => c.Finished && !IsOpenSession ? c.FinishLaps * Track.Length : c.Progress;
+    /// <summary>
+    /// Race distance that counts for the classification: frozen at the line once a car has finished, and where the
+    /// car got stuck while it serves a tow penalty.
+    /// </summary>
+    public double ClassifiedDistance(Car c) =>
+        c.Finished && !IsOpenSession ? c.FinishLaps * Track.Length
+        : c.Pit == PitPhase.TowPenalty ? c.TowedFrom
+        : c.Progress;
 
     /// <summary>Laps completed for the classification (not counting the cool-down lap).</summary>
     public int ClassifiedLaps(Car c) => Math.Max(0, c.Finished && !IsOpenSession ? c.FinishLaps : c.LapsCompleted);

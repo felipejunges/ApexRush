@@ -31,6 +31,9 @@ public enum PitPhase
     /// <summary>Leaving the box towards the pit exit.</summary>
     ToExit,
 
+    /// <summary>Towed to the box after getting stuck with another car: held there for the tow penalty.</summary>
+    TowPenalty,
+
     /// <summary>Parked in the garage during practice / qualifying, waiting to go out.</summary>
     Garage
 }
@@ -168,6 +171,80 @@ public static class Physics
     /// <summary>Seconds between "VSC ending" and the green flag.</summary>
     public const double VscEndingTime = 4;
 
+    /// <summary>Two cars stuck together are towed to their pit box this many seconds after being stranded (the VSC is out meanwhile).</summary>
+    public const double TowDelay = 6;
+
+    /// <summary>Tow penalty: held in the box for this many times the time the car would have needed to drive there.</summary>
+    public const double TowPenaltyFactor = 3;
+
+    // Rebounds and spins (car-to-car and wall impacts)
+    /// <summary>Share of the closing speed given back as rebound: car against car, car against wall.</summary>
+    public const double CarRestitution = 0.5;
+
+    /// <summary>
+    /// Car against car: any contact closing faster than <see cref="BounceMinClosing"/> m/s bounces the cars apart at
+    /// least this fast (m/s, both cars together), so even a side swipe visibly knocks them away from each other.
+    /// </summary>
+    public const double CarMinBounce = 7;
+
+    public const double BounceMinClosing = 0.4;
+
+    /// <summary>Car against car: only impacts at least this hard (m/s) spin the cars; lighter ones just bounce.</summary>
+    public const double SpinMinImpact = 4;
+
+    public const double WallRestitution = 0.3;
+
+    /// <summary>Wall impacts slower than this (m/s into the wall) only scrape along it: no rebound, no spin.</summary>
+    public const double ReboundMinImpact = 3;
+
+    /// <summary>Spin from an off-centre impact: yaw rate (rad/s) = gain × (lever × velocity change) / <see cref="CarInertia"/>.</summary>
+    public const double SpinGain = 0.55;
+
+    /// <summary>Radius of gyration squared of the car (m²): about (length² + width²) / 12.</summary>
+    public const double CarInertia = 2.1;
+
+    public const double MaxSpinRate = 7;
+
+    /// <summary>The spin dies away at this rate (rad/s²) as the tyres bite again.</summary>
+    public const double SpinDecay = 4.5;
+
+    /// <summary>Above this yaw rate (rad/s) the car is spinning: the driver has almost no throttle or steering.</summary>
+    public const double SpinControlRate = 1.5;
+
+    /// <summary>
+    /// Sideways (or backwards) sliding speed scrubbed off by the tyres (m/s²). A bounce (up to <see cref="BounceKnock"/>
+    /// m/s) fades gently so it is visible; a big slide after a high-speed spin is scrubbed off much harder (growing by
+    /// <see cref="SlideFrictionGrowth"/> per m/s, up to <see cref="MaxSlideFriction"/>), and harder still on the grass.
+    /// </summary>
+    public const double KnockFriction = 5;
+
+    public const double BounceKnock = 6;
+    public const double SlideFrictionGrowth = 1.5;
+    public const double MaxSlideFriction = 30;
+    public const double OffTrackSlideFactor = 1.5;
+
+    /// <summary>Drivers are warned (double yellow) of a stranded car this far ahead (m).</summary>
+    public const double StuckCarWarningDistance = 250;
+
+    /// <summary>Computer drivers go past a stranded car at most this fast (m/s, about 80 km/h).</summary>
+    public const double StuckCarPassSpeed = 22;
+
+    /// <summary>
+    /// Pile-up: at least this many cars (the stranded one included) crawling slower than <see cref="PileUpSpeed"/>
+    /// within <see cref="PileUpRadius"/> m of a stranded car, for <see cref="PileUpTime"/> s, brings out the red flag.
+    /// </summary>
+    public const int PileUpCars = 3;
+
+    public const double PileUpSpeed = 4;
+    public const double PileUpRadius = 25;
+    public const double PileUpTime = 1.0;
+
+    /// <summary>Red flag: every car slows to a stop at this rate (m/s²)...</summary>
+    public const double RedFlagSlowRate = 12;
+
+    /// <summary>...and after this many seconds the field is put back on the grid for a standing restart.</summary>
+    public const double RedFlagStopTime = 5;
+
     /// <summary>Most throttle a computer driver uses on an out lap or the cool-down lap, to stay out of everyone's way.</summary>
     public const double SlowLapThrottle = 0.75;
 
@@ -257,7 +334,39 @@ public sealed class Car
     public double Speed { get; set; }
     public double SteerAngle { get; private set; }
     public Vec2 Forward => Vec2.FromAngle(Heading);
-    public Vec2 Velocity => Forward * Speed;
+    public Vec2 Velocity => Forward * Speed + Knock;
+
+    /// <summary>Velocity that is not along the heading (m/s): rebounds and spins. The tyres scrub it off.</summary>
+    public Vec2 Knock { get; set; }
+
+    /// <summary>Yaw rate from an impact (rad/s), on top of the steering.</summary>
+    public double SpinRate { get; set; }
+
+    public bool Spinning => Math.Abs(SpinRate) > Physics.SpinControlRate;
+
+    /// <summary>Splits a world velocity into speed along the heading (never backwards) and the sliding rest.</summary>
+    public void SetVelocity(Vec2 v)
+    {
+        Speed = Math.Max(0, Vec2.Dot(v, Forward));
+        Knock = v - Forward * Speed;
+    }
+
+    /// <summary>
+    /// An impact: velocity change <paramref name="dv"/> applied at <paramref name="lever"/> from the centre of the car.
+    /// The car rebounds, and an off-centre hit sets it spinning.
+    /// </summary>
+    public void ApplyImpact(Vec2 dv, Vec2 lever)
+    {
+        var v = Velocity + dv;
+        SpinRate = Math.Clamp(SpinRate + Physics.SpinGain * Vec2.Cross(lever, dv) / Physics.CarInertia, -Physics.MaxSpinRate, Physics.MaxSpinRate);
+        SetVelocity(v);
+    }
+
+    private void StopSliding()
+    {
+        Knock = Vec2.Zero;
+        SpinRate = 0;
+    }
 
     // Controls (set by player or AI each step)
     public double Throttle { get; set; }
@@ -350,6 +459,32 @@ public sealed class Car
 
     public double StrandedAt { get; set; }
     public int PitStops { get; set; }
+
+    /// <summary>Stuck against another car (not only a wall): the tow truck takes it to the box, with a penalty.</summary>
+    public bool TowRequired { get; set; }
+
+    /// <summary>Race time of the last touch with another car, and that car.</summary>
+    public double LastCarContact { get; set; } = double.NegativeInfinity;
+
+    public Car? LastCarContactWith { get; set; }
+
+    /// <summary>Tow penalty to serve in the box (s).</summary>
+    public double TowPenaltyTime { get; set; }
+
+    /// <summary>Times this car was towed.</summary>
+    public int Tows { get; set; }
+
+    /// <summary>The tow moved the car along the lap up to this race distance: laps that include it are not timed.</summary>
+    public double UntimedUntil { get; set; } = double.NegativeInfinity;
+
+    /// <summary>Race distance where the car got stuck before its tow: it is classified there until the penalty has been served.</summary>
+    public double TowedFrom { get; set; }
+
+    /// <summary>Laps completed when the car last left the pit lane (0: still on its first stint).</summary>
+    public int StintStartLap { get; set; }
+
+    /// <summary>Laps completed since the last pit stop (since the start if it has not stopped yet).</summary>
+    public int LapsSincePit => Math.Max(0, (Finished ? FinishLaps : LapsCompleted) - StintStartLap);
     public double PitRefuelTarget { get; set; }
 
     /// <summary>The driver told the crew to stop fuelling and release the car.</summary>
@@ -450,9 +585,10 @@ public sealed class Car
 
     public void Update(double dt, Track track, bool raceStarted)
     {
-        if (Pit is PitPhase.Service or PitPhase.Garage)
+        if (Pit is PitPhase.Service or PitPhase.Garage or PitPhase.TowPenalty)
         {
             Speed = 0;
+            StopSliding();
             SteerAngle = 0;
             DrsOpen = false;
             KersDeploying = KersCharging = KersCoastHarvesting = false;
@@ -463,6 +599,7 @@ public sealed class Car
         if (!raceStarted)
         {
             Speed = 0;
+            StopSliding();
             UpdateGearbox(dt);
             return;
         }
@@ -485,7 +622,7 @@ public sealed class Car
         else top = Math.Min(top, SpeedCap); // virtual safety car
 
         var accel = 0.0;
-        var throttle = Math.Clamp(Throttle, 0, 1);
+        var throttle = Math.Clamp(Throttle, 0, 1) * (Spinning ? 0.15 : 1); // spinning: the driver is a passenger
         var brake = Math.Clamp(Brake, 0, 1);
         if (Fuel <= 0) throttle = Math.Min(throttle, 0.6);
 
@@ -545,7 +682,7 @@ public sealed class Car
         // Steering: the requested yaw rate is limited by tyre grip.
         var steer = Math.Clamp(Steer, -1, 1);
         SteerAngle = steer;
-        var yaw = steer * Physics.YawPerSteer(Speed);
+        var yaw = steer * Physics.YawPerSteer(Speed) * (Spinning ? 0.25 : 1);
         var lat = Math.Abs(yaw * Speed);
         Sliding = false;
         SlideAmount = 0;
@@ -567,8 +704,26 @@ public sealed class Car
         dbg.Net = accel;
         Speed = Math.Max(0, Speed + accel * dt);
         Heading = MathUtil.WrapAngle(Heading + yaw * dt);
+        if (SpinRate != 0)
+        {
+            // The spin turns the car, not its momentum: what is no longer along the heading becomes sliding.
+            var v = Velocity;
+            Heading = MathUtil.WrapAngle(Heading + SpinRate * dt);
+            SetVelocity(v);
+            SpinRate = MathUtil.MoveTowards(SpinRate, 0, Physics.SpinDecay * dt);
+        }
+
+        var knock = Knock.Length;
+        if (knock > 0)
+        {
+            var friction = Math.Min(Physics.MaxSlideFriction, Physics.KnockFriction + Physics.SlideFrictionGrowth * Math.Max(0, knock - Physics.BounceKnock))
+                           * (OffTrack ? Physics.OffTrackSlideFactor : 1);
+            Knock = knock <= friction * dt ? Vec2.Zero : Knock * (1 - friction * dt / knock);
+            if (knock > 3) Sliding = true; // skid marks
+        }
+
         var dist = Speed * dt;
-        Position += Forward * dist;
+        Position += Forward * dist + Knock * dt;
         UpdateGearbox(dt);
 
         // Wear & fuel (not consumed on the cool-down lap)
@@ -660,26 +815,82 @@ public sealed class Car
     /// <returns>true if the start/finish line was crossed forward.</returns>
     public bool UpdateTrackPosition(Track track)
     {
-        TrackIndex = track.FindNearest(Position, TrackIndex);
-        var (s, lat) = track.Project(Position, TrackIndex);
-        Lateral = lat;
+        var moved = (Position - _lastTrackedPosition).Length;
+        _lastTrackedPosition = Position;
+        var idx = track.FindNearest(Position, TrackIndex);
+        var (s, lat) = track.Project(Position, idx);
         var ds = s - TrackS;
         if (ds < -track.Length / 2) ds += track.Length;
         if (ds > track.Length / 2) ds -= track.Length;
+        if (Math.Abs(ds) > moved + 8)
+        {
+            // Far off the track the closest point can be on another part of the circuit: the car did not get there
+            // (no shortcuts across the infield after a crash) - keep following its own part of the lap.
+            idx = track.FindNearest(Position, TrackIndex, allowGlobal: false);
+            (s, lat) = track.Project(Position, idx);
+            ds = s - TrackS;
+            if (ds < -track.Length / 2) ds += track.Length;
+            if (ds > track.Length / 2) ds -= track.Length;
+            if (Math.Abs(ds) > moved + 8)
+            {
+                // Still more than it moved: advance along the lap only as far as the car actually went.
+                ds = Math.Clamp(ds, -moved, moved);
+                s = track.WrapS(TrackS + ds);
+                idx = track.Wrap((int)Math.Round(s / Track.Spacing));
+                (_, lat) = track.Project(Position, idx);
+            }
+        }
+
+        TrackIndex = idx;
+        Lateral = lat;
         TrackS = s;
         Progress += ds;
         // Grid starts behind the line (negative progress), so the first crossing after the start is not a lap.
         return (int)Math.Floor(Progress / track.Length) > LapsCompleted;
     }
 
+    /// <summary>Red-flag restart: back on the grid at race distance <paramref name="progress"/>, standing still, racing state cleared.</summary>
+    public void PlaceOnGridForRestart(Track track, double s, double lateral, double progress, double time)
+    {
+        if (Pit == PitPhase.ToExit) StintStartLap = LapsCompleted; // serviced, on the way out: the new stint starts
+        PlaceAt(track, s, lateral, progress);
+        // Race distance went back: the checkpoints of the part about to be driven again are re-recorded.
+        var keep = progress < 0 ? 0 : (int)Math.Floor(progress / CheckpointSpacing) + 1;
+        if (CheckpointTimes.Count > keep) CheckpointTimes.RemoveRange(keep, CheckpointTimes.Count - keep);
+        LapStartTime = time; // the restart lap is timed from the lights, like the opening lap
+        Pit = PitPhase.None;
+        PitTimer = 0;
+        PitReleaseRequested = false;
+        Stranded = false;
+        TowRequired = false;
+        TowPenaltyTime = 0;
+        LastCarContact = double.NegativeInfinity;
+        StuckTimer = 0;
+        GhostTimer = 0;
+        LastWallContact = double.NegativeInfinity;
+        SpeedCap = double.PositiveInfinity;
+        BlueFlagFor = null;
+        Slipstream = 0;
+        DrsAllowed = false;
+        DrsOpen = false;
+        DrsRequested = false;
+        Throttle = Brake = Steer = 0;
+        _lastSkid = null;
+        Ai?.Restart();
+    }
+
+    private Vec2 _lastTrackedPosition;
+
     public void PlaceAt(Track track, double s, double lateral, double progress)
     {
         Position = track.PointAt(s, lateral);
+        _lastTrackedPosition = Position;
         Heading = track.TangentAt(s).Angle;
         TrackIndex = track.Wrap((int)Math.Round(track.WrapS(s) / Track.Spacing));
         TrackS = track.WrapS(s);
         Lateral = lateral;
         Progress = progress;
         Speed = 0;
+        StopSliding();
     }
 }

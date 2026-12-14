@@ -742,7 +742,7 @@ public sealed class RaceCanvas : Control
     private void DrawStandings(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
-        var width = 262.0;
+        var width = 286.0;
         var x = w - width - 12;
         var rows = race.Standings.Count;
         // Big fields: tighter rows, so the list ends above the minimap (200 px at the bottom right).
@@ -756,6 +756,7 @@ public sealed class RaceCanvas : Control
 
         Text(ctx, race.FlagOut ? "CHEQUERED FLAG" : "STANDINGS", x + 12, 18, 12, race.FlagOut ? Hud.Yellow : Hud.Grey, true);
         Text(ctx, "LAP", x + 130, 19, 10, Hud.Grey, true, TextAlign.Center);
+        Text(ctx, "STINT", x + 146, 19, 10, Hud.Grey, true); // tyre and laps since the last pit stop
         var leaderLap = race.Standings.Count > 0 ? race.CurrentLap(race.Standings[0]) : 1;
         for (var i = 0; i < rows; i++)
         {
@@ -768,9 +769,12 @@ public sealed class RaceCanvas : Control
             var lap = race.CurrentLap(c);
             Text(ctx, $"{lap}", x + 130, y + 1, 11, lap < leaderLap ? Hud.Grey : Hud.White, false, TextAlign.Center); // grey: lapped
             Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true);
-            if (c.InPitLane) Text(ctx, "PIT", x + 162, y, 11, Hud.Yellow, true);
-            else if (c.Finished) Text(ctx, "FIN", x + 162, y, 11, Hud.White, true);
-            else if (c.DrsOpen) Text(ctx, "DRS", x + 162, y, 11, Hud.Cyan, true);
+            Text(ctx, $"{c.LapsSincePit}", x + 160, y + 1, 11, Hud.Grey); // laps since the last pit stop
+            if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Red, true);
+            else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
+            else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
+            else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
+            else if (c.DrsOpen) Text(ctx, "DRS", x + 184, y, 11, Hud.Cyan, true);
             var gap = race.GapToPlayer(c);
             var close = Math.Abs(gap) <= Race.DrsGapSeconds; // within DRS range: highlight
             Text(ctx, race.GapToPlayerText(c), x + width - 12, y, 12, close ? Hud.White : Hud.Grey, close, TextAlign.Right);
@@ -904,6 +908,7 @@ public sealed class RaceCanvas : Control
             PitPhase.Service when p.PitServiceDone => "READY - [P] to leave the box",
             PitPhase.Service => $"FUELLING {p.Fuel * 100:0}% - [P] release",
             PitPhase.ToExit => "PIT EXIT - limiter on",
+            PitPhase.TowPenalty => $"TOW PENALTY {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s",
             PitPhase.Garage when p.Finished => "IN THE GARAGE - session over",
             PitPhase.Garage => "IN THE GARAGE - press UP to go out",
             _ when p.PitRequested => "PIT REQUESTED [P to cancel]",
@@ -955,7 +960,7 @@ public sealed class RaceCanvas : Control
     private void DrawLightsAndMessages(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
-        if (!race.IsOpenSession && (race.State == RaceState.Countdown || race.Time < 1.0))
+        if (!race.IsOpenSession && (race.State == RaceState.Countdown || race.Time - race.GreenAt < 1.0))
         {
             var lit = race.Lights;
             var go = race.State != RaceState.Countdown;
@@ -1000,10 +1005,25 @@ public sealed class RaceCanvas : Control
         }
 
         // Virtual safety car (DRS is off meanwhile, so it takes the DRS banner's place)
-        if (race.VscActive && race.State == RaceState.Running) DrawVscBanner(ctx, w);
+        if (race.RedFlag) DrawRedFlagBanner(ctx, w);
+        else if (race.VscActive && race.State == RaceState.Running) DrawVscBanner(ctx, w);
+
+        // Double yellow: a stranded car ahead
+        if (race.PlayerStuckCarAhead is { } stuck && race.State == RaceState.Running)
+        {
+            var blink = (int)(race.Time * 4) % 2 == 0;
+            var side = Math.Abs(stuck.Lateral) < 1.5 ? "in the MIDDLE" : stuck.Lateral < 0 ? "on the LEFT" : "on the RIGHT";
+            Text(ctx, $"!! STUCK CAR AHEAD - {race.PlayerStuckCarGap:0} m, {side} - slow down !!", w / 2, 236, 20,
+                blink ? Hud.Black : Hud.Yellow, true, TextAlign.Center, blink ? VscBrush : Hud.Panel);
+        }
         if (p.Stranded)
-            Text(ctx, $"STUCK - marshals recovering your car: {Math.Max(0, Physics.MarshalRecoveryTime - (race.Time - p.StrandedAt)):0.0}s",
+            Text(ctx, p.TowRequired
+                    ? $"STUCK - tow truck in {Math.Max(0, Physics.TowDelay - (race.Time - p.StrandedAt)):0.0}s (time penalty in the pits)"
+                    : $"STUCK - marshals recovering your car: {Math.Max(0, Physics.MarshalRecoveryTime - (race.Time - p.StrandedAt)):0.0}s",
                 w / 2, h - 96, 20, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
+        else if (p.Pit == PitPhase.TowPenalty)
+            Text(ctx, $"TOW PENALTY - {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s in the box",
+                w / 2, h - 96, 20, Hud.Red, true, TextAlign.Center, Hud.Panel);
 
         // DRS available: flashy banner while the player may open it
         if (race.State == RaceState.Running && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
@@ -1051,6 +1071,19 @@ public sealed class RaceCanvas : Control
         ctx.DrawRectangle(null, DrsBannerPen, rect, 10, 10);
         Text(ctx, "DRS AVAILABLE", w / 2, y + 4, 28, on ? Hud.White : Hud.Cyan, true, TextAlign.Center);
         Text(ctx, "press SPACE to open", w / 2, y + 38, 13, on ? Hud.White : Hud.Cyan, true, TextAlign.Center);
+    }
+
+    private static readonly IBrush RedFlagBrush = new ImmutableSolidColorBrush(Color.FromArgb(235, 220, 30, 30));
+
+    private void DrawRedFlagBanner(DrawingContext ctx, double w)
+    {
+        var race = _race!;
+        var on = (int)(race.Time * 3) % 2 == 0;
+        const double width = 420, height = 58, y = 86;
+        var rect = new Rect(w / 2 - width / 2, y, width, height);
+        ctx.FillRectangle(on ? RedFlagBrush : Hud.Panel, rect, 10);
+        Text(ctx, "RED FLAG", w / 2, y + 4, 28, on ? Hud.White : Hud.Red, true, TextAlign.Center);
+        Text(ctx, "race suspended - the field returns to the grid", w / 2, y + 38, 13, on ? Hud.White : Hud.Red, true, TextAlign.Center);
     }
 
     private void DrawVscBanner(DrawingContext ctx, double w)
