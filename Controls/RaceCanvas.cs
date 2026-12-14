@@ -195,6 +195,9 @@ public sealed class RaceCanvas : Control
             case Key.T:
                 _race.ToggleNextCompound();
                 break;
+            case Key.G when !repeat:
+                _race.RequestPlayerTow();
+                break;
             case Key.H:
                 _showCornerHints = !_showCornerHints;
                 break;
@@ -1017,13 +1020,17 @@ public sealed class RaceCanvas : Control
                 blink ? Hud.Black : Hud.Yellow, true, TextAlign.Center, blink ? VscBrush : Hud.Panel);
         }
         if (p.Stranded)
-            Text(ctx, p.TowRequired
-                    ? $"STUCK - tow truck in {Math.Max(0, Physics.TowDelay - (race.Time - p.StrandedAt)):0.0}s (time penalty in the pits)"
-                    : $"STUCK - marshals recovering your car: {Math.Max(0, Physics.MarshalRecoveryTime - (race.Time - p.StrandedAt)):0.0}s",
+            Text(ctx, p.TowRequested
+                    ? $"TOW TRUCK on its way - {Math.Max(0, Physics.TowDelay - (race.Time - p.TowCalledAt)):0.0}s"
+                    : p.EngineStopped
+                        ? $"ENGINE STOPPED - press G for the tow truck (marshals call it in {Math.Max(0, Physics.TowAutoCallTime - (race.Time - p.StrandedAt)):0}s)"
+                        : $"STUCK - marshals recovering your car: {Math.Max(0, Physics.MarshalRecoveryTime - (race.Time - p.StrandedAt)):0.0}s  ·  G = tow to the pits",
                 w / 2, h - 96, 20, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
         else if (p.Pit == PitPhase.TowPenalty)
-            Text(ctx, $"TOW PENALTY - {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s in the box",
+            Text(ctx, $"ON THE TOW TRUCK - {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s to the box",
                 w / 2, h - 96, 20, Hud.Red, true, TextAlign.Center, Hud.Panel);
+        else if (race.State == RaceState.Running && !p.InPitLane && !p.Finished && p.Speed < Physics.TowRequestSpeed && p.Damage >= 0.5)
+            Text(ctx, "Car too damaged? G = call the tow truck", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
 
         // DRS available: flashy banner while the player may open it
         if (race.State == RaceState.Running && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
@@ -1046,7 +1053,7 @@ public sealed class RaceCanvas : Control
         if (race.State == RaceState.Running && !p.Finished)
         {
             string? warn = null;
-            if (p.Fuel <= 0) warn = "OUT OF FUEL - press P and limp to the pits";
+            if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow truck";
             else if (p.Fuel < 0.06) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";

@@ -873,8 +873,9 @@ public sealed class Race
                 car.PitTimer += dt;
                 if (car.PitTimer >= car.TowPenaltyTime)
                 {
-                    car.Pit = PitPhase.ToExit;
-                    if (car.IsPlayer) Message("Penalty served - go!", Color.FromRgb(80, 255, 80), 2.5);
+                    // In the box at last: a normal stop (fuel, tyres, repairs), and the car rejoins from there.
+                    car.TowPenaltyTime = 0;
+                    StartService(car, boxS);
                 }
                 break;
             case PitPhase.Garage:
@@ -889,8 +890,7 @@ public sealed class Race
                 if (s >= Track.PitExitS - 1)
                 {
                     car.Pit = PitPhase.None;
-                    if (car.TowPenaltyTime > 0) car.TowPenaltyTime = 0; // towed: same tyres, same stint
-                    else car.StintStartLap = car.LapsCompleted;
+                    car.StintStartLap = car.LapsCompleted;
                     car.GhostTimer = 1.5;
                     return;
                 }
@@ -1159,7 +1159,7 @@ public sealed class Race
     public int VscCount { get; private set; }
 
     /// <summary>
-    /// Deploys the VSC while a car (still racing) is stranded in a wall; once it has been recovered, "VSC ending" and
+    /// Deploys the VSC while a car (still racing) is stranded (stuck, out of fuel, waiting for the tow truck); once it has been recovered, "VSC ending" and
     /// then the green flag. While it is out, every car on track is held to <see cref="Physics.VscSpeed"/>, slowing
     /// down to it gradually.
     /// </summary>
@@ -1255,7 +1255,11 @@ public sealed class Race
         }
     }
 
-    /// <summary>A car crawling against a wall for a while is stranded; the marshals recover it after a few seconds.</summary>
+    /// <summary>
+    /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded (the VSC comes out).
+    /// The marshals put a stuck car back on the track after a few seconds, unless its driver calls the tow truck
+    /// (<see cref="RequestTow"/>). A car out of fuel cannot go on: it waits for the tow truck.
+    /// </summary>
     private void UpdateStranded(Car car, double dt)
     {
         if (car.InPitLane || State != RaceState.Running || RedFlag)
@@ -1266,35 +1270,86 @@ public sealed class Race
 
         if (car.Stranded)
         {
-            if (car.TowRequired ? Time - car.StrandedAt >= Physics.TowDelay : Time - car.StrandedAt >= Physics.MarshalRecoveryTime)
+            var waited = Time - car.StrandedAt;
+            if (car.TowRequested)
             {
-                if (car.TowRequired) TowToPit(car);
-                else RecoverCar(car);
+                if (Time - car.TowCalledAt >= Physics.TowDelay) TowToPit(car);
             }
+            else if (car.Ai != null && !car.Finished && (car.Fuel <= 0 || car.Damage >= Physics.AiTowDamage))
+                RequestTow(car);
+            else if (car.EngineStopped)
+            {
+                if (waited >= Physics.TowAutoCallTime)
+                {
+                    if (car.IsPlayer) Message("The marshals called the tow truck for you", Color.FromRgb(255, 160, 60), 3);
+                    RequestTow(car);
+                }
+            }
+            else if (waited >= Physics.MarshalRecoveryTime) RecoverCar(car);
             return;
         }
 
         var atWall = Time - car.LastWallContact < 1.0;
         var atCar = Time - car.LastCarContact < 1.0;
-        car.StuckTimer = (atWall || atCar) && car.Velocity.Length < Physics.StuckSpeed ? car.StuckTimer + dt : 0;
+        var dry = car.EngineStopped;
+        car.StuckTimer = (atWall || atCar || dry) && car.Velocity.Length < Physics.StuckSpeed ? car.StuckTimer + dt : 0;
         if (car.StuckTimer < Physics.StuckTime) return;
+        Strand(car);
+        if (dry)
+            Message(car.IsPlayer
+                    ? "OUT OF FUEL - the engine has stopped. Press G to call the tow truck"
+                    : $"{car.Name} has run out of fuel",
+                car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 4);
+        else if (car.IsPlayer)
+            Message($"STUCK - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s, or press G for the tow truck",
+                Color.FromRgb(255, 80, 80), 4);
+        else if (car.Ai != null && car.Damage < Physics.AiTowDamage)
+            Message(atCar ? $"{car.Name} is stuck with {car.LastCarContactWith?.Name ?? "another car"}" : $"{car.Name} is stuck in the wall",
+                Color.FromRgb(255, 210, 40), 3);
+    }
+
+    private void Strand(Car car)
+    {
         car.Stranded = true;
         car.StrandedAt = Time;
         car.StuckTimer = 0;
         car.GhostTimer = 0; // a solid obstacle: the others are warned and have to drive around it
-        // Wedged against another car: the tow truck comes (with a penalty). Only against a wall: the marshals push it back.
-        car.TowRequired = atCar;
-        var other = car.LastCarContactWith?.Name ?? "another car";
-        if (car.TowRequired)
-            Message(car.IsPlayer
-                    ? $"STUCK WITH {other.ToUpperInvariant()} - towed to the pits in {Physics.TowDelay:0}s (penalty)"
-                    : $"{car.Name} is stuck with {other} - tow truck on the way",
-                car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 3);
-        else
-            Message(car.IsPlayer
-                    ? $"STUCK IN THE WALL - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s"
-                    : $"{car.Name} is stuck in the wall",
-                car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 3);
+    }
+
+    /// <summary>
+    /// The driver calls the tow truck: stuck, too damaged to go on, or out of fuel. Only with the car (almost) stopped
+    /// on the track. The car is stranded meanwhile (VSC); the truck takes it to its pit box after <see cref="Physics.TowDelay"/>.
+    /// </summary>
+    public void RequestTow(Car car)
+    {
+        if (car.TowRequested || car.Finished || car.InPitLane || State != RaceState.Running || RedFlag) return;
+        if (!car.Stranded && car.Speed > Physics.TowRequestSpeed)
+        {
+            if (car.IsPlayer) Message("Stop the car first to call the tow truck (G)", Color.FromRgb(255, 160, 60), 2);
+            return;
+        }
+
+        if (!car.Stranded) Strand(car);
+        car.TowRequested = true;
+        car.TowCalledAt = Time;
+        var why = car.Fuel <= 0 ? "out of fuel" : car.Damage >= 0.5 ? $"{car.Damage * 100:0}% damage" : "stuck";
+        Message(car.IsPlayer
+                ? $"TOW TRUCK called - here in {Physics.TowDelay:0}s, then to your pit box"
+                : $"{car.Name} calls the tow truck ({why})",
+            car.IsPlayer ? Color.FromRgb(255, 160, 60) : Color.FromRgb(255, 210, 40), 3);
+    }
+
+    /// <summary>G: the player calls the tow truck.</summary>
+    public void RequestPlayerTow()
+    {
+        if (Paused || Player.Ai != null) return;
+        if (Player.InPitLane || Player.Finished || State != RaceState.Running) return;
+        if (Player.TowRequested)
+        {
+            Message($"Tow truck on its way: {Math.Max(0, Physics.TowDelay - (Time - Player.TowCalledAt)):0}s", Color.FromRgb(255, 160, 60), 2);
+            return;
+        }
+        RequestTow(Player);
     }
 
     /// <summary>Times a car was towed in this race.</summary>
@@ -1316,9 +1371,10 @@ public sealed class Race
     }
 
     /// <summary>
-    /// The tow truck takes the car to its pit box, where it is held for <see cref="Physics.TowPenaltyFactor"/> times the
-    /// time it would have needed to drive there. Its race distance moves on to the box; if that is past the line, the lap
-    /// is completed only when the penalty has been served, and it is not timed.
+    /// The tow truck takes the car to its pit box. The truck is slow: the car waits there <see cref="Physics.TowPenaltyFactor"/>
+    /// times the time it would have needed to drive there, then gets a normal pit stop (fuel, tyres, repairs). Its race
+    /// distance moves on to the box; if that is past the line, the lap is completed only when that time has passed, and it
+    /// is not timed.
     /// </summary>
     private void TowToPit(Car car)
     {
@@ -1329,7 +1385,7 @@ public sealed class Race
         car.PlaceAt(Track, Track.PitBoxS(car.PitBox), Track.PitBoxLateral, progress);
         car.UntimedUntil = progress;
         car.Stranded = false;
-        car.TowRequired = false;
+        car.TowRequested = false;
         car.StuckTimer = 0;
         car.LastWallContact = car.LastCarContact = double.NegativeInfinity;
         car.GhostTimer = 0;
@@ -1338,12 +1394,15 @@ public sealed class Race
         car.Pit = PitPhase.TowPenalty;
         car.PitTimer = 0;
         car.TowPenaltyTime = Math.Max(1, Physics.TowPenaltyFactor * drive);
+        car.CrewDelay = 0; // the crew saw it coming
         car.Tows++;
         TowCount++;
         Message(car.IsPlayer
-                ? $"TOWED TO THE PITS - penalty {car.TowPenaltyTime:0.0}s ({Physics.TowPenaltyFactor:0}x the {drive:0.0}s drive)"
-                : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s penalty",
+                ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({Physics.TowPenaltyFactor:0}x the {drive:0.0}s drive), then the crew takes over"
+                : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s",
             car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), 4);
+        // The player plans the stop while the car is on the truck (the race is frozen while the window is open).
+        if (car.IsPlayer && car.Ai == null && !IsOpenSession) OpenPitDialog();
     }
 
     private static void WaitForMarshals(Car car)

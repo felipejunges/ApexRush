@@ -173,7 +173,7 @@ public sealed class AiDriver
         var v = Math.Max(car.Speed, 0.1);
         UpdateForm(dt);
 
-        // Wedged against another car: no ghosting any more - the race strands the cars and tows them (Race.UpdateStranded).
+        // Wedged against another car: no ghosting - the race strands the cars (Race.UpdateStranded) and the marshals free them.
         var overtakeGap = 22 + 14 * Aggression;
         var followRoom = 9 - 4 * Aggression;
 
@@ -330,7 +330,7 @@ public sealed class AiDriver
             }
         }
 
-        if (car.Fuel <= 0) targetSpeed = Math.Min(targetSpeed, 12);
+        if (car.EngineStopped && car.Speed < 15) targetSpeed = 0; // out of fuel: come to a stop and call the tow truck
         if (turningAround) targetSpeed = Math.Min(targetSpeed, 12);
         targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car / red flag
 

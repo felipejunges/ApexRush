@@ -171,11 +171,20 @@ public static class Physics
     /// <summary>Seconds between "VSC ending" and the green flag.</summary>
     public const double VscEndingTime = 4;
 
-    /// <summary>Two cars stuck together are towed to their pit box this many seconds after being stranded (the VSC is out meanwhile).</summary>
+    /// <summary>The tow truck reaches a car this many seconds after the driver called it (the VSC is out meanwhile).</summary>
     public const double TowDelay = 6;
 
-    /// <summary>Tow penalty: held in the box for this many times the time the car would have needed to drive there.</summary>
+    /// <summary>Tow time: held in the box for this many times the time the car would have needed to drive there.</summary>
     public const double TowPenaltyFactor = 3;
+
+    /// <summary>The tow truck can only be called with the car (almost) stopped, m/s.</summary>
+    public const double TowRequestSpeed = 3;
+
+    /// <summary>A car stopped with no fuel whose driver does not call the tow truck gets it from the marshals after this many seconds.</summary>
+    public const double TowAutoCallTime = 12;
+
+    /// <summary>A computer driver stranded with at least this much damage calls the tow truck (repairs) instead of waiting for the marshals.</summary>
+    public const double AiTowDamage = 0.7;
 
     // Rebounds and spins (car-to-car and wall impacts)
     /// <summary>Share of the closing speed given back as rebound: car against car, car against wall.</summary>
@@ -460,15 +469,21 @@ public sealed class Car
     public double StrandedAt { get; set; }
     public int PitStops { get; set; }
 
-    /// <summary>Stuck against another car (not only a wall): the tow truck takes it to the box, with a penalty.</summary>
-    public bool TowRequired { get; set; }
+    /// <summary>The driver called the tow truck (stuck, too damaged or out of fuel): it takes the car to its box.</summary>
+    public bool TowRequested { get; set; }
+
+    /// <summary>Race time the tow truck was called.</summary>
+    public double TowCalledAt { get; set; }
+
+    /// <summary>Out of fuel: the engine has stopped and the car only coasts (mechanics still push it down the pit lane; the cool-down lap is spared).</summary>
+    public bool EngineStopped => Fuel <= 0 && !InPitLane && !Finished;
 
     /// <summary>Race time of the last touch with another car, and that car.</summary>
     public double LastCarContact { get; set; } = double.NegativeInfinity;
 
     public Car? LastCarContactWith { get; set; }
 
-    /// <summary>Tow penalty to serve in the box (s).</summary>
+    /// <summary>Tow time to sit out in the box before the crew can work on the car (s).</summary>
     public double TowPenaltyTime { get; set; }
 
     /// <summary>Times this car was towed.</summary>
@@ -617,14 +632,14 @@ public sealed class Car
         var top = Physics.TopSpeed * (DrsOpen ? Physics.DrsSpeedFactor : 1) * tow * (1 - Physics.DamageTopSpeedLoss * Damage);
         if (Ai != null) top *= Ai.TopSpeedFactor;
         if (OffTrack) top *= 0.42;
-        if (Fuel <= 0) top = 12;
+        if (Fuel <= 0 && Finished) top = 12; // dry on the cool-down lap: limps back
         if (InPitLane) top = Math.Min(top, Physics.PitSpeedLimit); // pit limiter
         else top = Math.Min(top, SpeedCap); // virtual safety car
 
         var accel = 0.0;
         var throttle = Math.Clamp(Throttle, 0, 1) * (Spinning ? 0.15 : 1); // spinning: the driver is a passenger
         var brake = Math.Clamp(Brake, 0, 1);
-        if (Fuel <= 0) throttle = Math.Min(throttle, 0.6);
+        if (EngineStopped) throttle = 0; // out of fuel: the engine has stopped, the car only coasts
 
         // KERS: deploy while the engine is pulling, recharge under braking.
         var kersShare = (double)KersMode / Physics.KersMaxMode;
@@ -650,7 +665,7 @@ public sealed class Car
         dbg.DamageTop = 1 - Physics.DamageTopSpeedLoss * Damage;
         dbg.AiTop = Ai?.TopSpeedFactor ?? 1;
         dbg.OffTrackTop = OffTrack ? 0.42 : 1;
-        dbg.FuelEmpty = Fuel <= 0;
+        dbg.FuelEmpty = EngineStopped;
         dbg.PitLimiter = InPitLane;
         dbg.KersHarvest = KersCoastHarvesting ? Physics.KersCoastDecel : 0;
         dbg.Throttle = throttle;
@@ -831,7 +846,10 @@ public sealed class Car
             ds = s - TrackS;
             if (ds < -track.Length / 2) ds += track.Length;
             if (ds > track.Length / 2) ds -= track.Length;
-            if (Math.Abs(ds) > moved + 8)
+            // On the asphalt at the local match, the car really is there (a cut chicane or a wide line): accept it.
+            // Otherwise the tracked position stayed behind for good, and at the next corner the lateral offset was
+            // measured from the wrong point: the car was "off track" (slowed) on the asphalt.
+            if (Math.Abs(ds) > moved + 8 && Math.Abs(lat) > track.HalfWidth + Physics.OffTrackTolerance)
             {
                 // Still more than it moved: advance along the lap only as far as the car actually went.
                 ds = Math.Clamp(ds, -moved, moved);
@@ -862,7 +880,7 @@ public sealed class Car
         PitTimer = 0;
         PitReleaseRequested = false;
         Stranded = false;
-        TowRequired = false;
+        TowRequested = false;
         TowPenaltyTime = 0;
         LastCarContact = double.NegativeInfinity;
         StuckTimer = 0;
