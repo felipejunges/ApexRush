@@ -157,6 +157,8 @@ public sealed class Race
         }
 
         Standings = Cars.ToList();
+        Ghost = new GhostRecorder(Track);
+        Radio = new TeamRadio(this);
         Player.FuelLapHistory.AddRange(FuelLog.Get(Track.Definition.Name, Track.Length));
     }
 
@@ -313,6 +315,13 @@ public sealed class Race
     public IReadOnlyList<DriverEntry> QualifyingGrid => Standings.Select(c => c.Entry!).ToList();
 
     public RaceSettings Settings { get; }
+
+    /// <summary>The player's lap being recorded, and the ghost of the fastest one.</summary>
+    public GhostRecorder Ghost { get; }
+
+    /// <summary>The player's race engineer.</summary>
+    public TeamRadio Radio { get; }
+
     public Track Track { get; }
     public List<Car> Cars { get; } = new();
     public Car Player { get; } = null!;
@@ -545,6 +554,9 @@ public sealed class Race
         UpdateStandings();
         PlayerAdvice = Player.Finished ? default : CornerAdvisor.Compute(Player, Track);
         UpdateCrossingWarning();
+        foreach (var car in Cars) car.CoolDown(dt);
+        Ghost.Update(Player, Time, Player.Ai == null && !Player.Finished && !RedFlag && (!IsOpenSession || Player.LapValid));
+        Radio.Update();
         if (Player.Finished && State == RaceState.Running) State = RaceState.Finished;
     }
 
@@ -728,6 +740,7 @@ public sealed class Race
     private void CheckTrackRecord(Car car, double lapTime)
     {
         if (car.Ai != null) return; // autopilot (tests) does not count
+        Ghost.LapDone(lapTime);
         var previous = LapRecords.Submit(Track.Definition.Name, lapTime, Settings.Session, car.Compound, car.ManualGearbox);
         if (previous is not { } prev) return;
         Message(double.IsNaN(prev)
@@ -1654,6 +1667,7 @@ public sealed class Race
         car.PlaceAt(Track, car.TrackS, lateral, car.Progress);
         car.Stranded = false;
         car.StuckTimer = 0;
+        car.StoppedTimer = 0; // or it would count as gridlocked again at once, for ever
         car.LastWallContact = double.NegativeInfinity;
         // A ghost until the track is clear around it (see ResolveCollisions); finished cars stay ghosts.
         car.GhostTimer = car.Finished ? 1e9 : 2;
@@ -1776,6 +1790,8 @@ public sealed class Race
 
     private void ResolveCollisions()
     {
+        foreach (var c in Cars) c.LastVelocity = c.Velocity; // before any impact: tells who drove into whom
+
         // A ghost (pit exit, unstuck) only becomes solid again once it is clear of every other car:
         // never materialise inside, or right in front of, someone.
         foreach (var g in Cars)
@@ -1838,6 +1854,8 @@ public sealed class Race
         if (impact <= peak) return;
         _contactPeak[key] = impact;
 
+        if (newContact) HoldGrudge(a, b, impact);
+
         // Only the part of this impact harder than anything already counted for this contact.
         var hit = Physics.ImpactDamage(impact) - Physics.ImpactDamage(peak);
         if (hit <= 0) return;
@@ -1854,6 +1872,24 @@ public sealed class Race
             Message($"Contact with {other.Name}! Damage {p.Damage * 100:0}% (-{p.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top speed)",
                 hit > 0.1 ? Color.FromRgb(255, 70, 70) : Color.FromRgb(255, 160, 60), 3);
         }
+    }
+
+    /// <summary>
+    /// A hard contact: the driver who was hit remembers who did it. To blame is the car that was moving towards the other
+    /// one clearly faster (a dive from behind, a swerve, a T-bone); when both were at it, nobody is.
+    /// </summary>
+    private void HoldGrudge(Car a, Car b, double impact)
+    {
+        if (impact < Physics.GrudgeMinImpact) return;
+        var n = (b.Position - a.Position).Normalized();
+        var (fromA, fromB) = (Vec2.Dot(a.LastVelocity, n), -Vec2.Dot(b.LastVelocity, n));
+        if (Math.Abs(fromA - fromB) < Physics.GrudgeBlameMargin) return;
+        var (guilty, victim) = fromA > fromB ? (a, b) : (b, a);
+        var before = victim.GrudgeAgainst(guilty);
+        victim.AddGrudge(guilty, Math.Max(Physics.GrudgeMin, Physics.GrudgePerSpeed * (impact - Physics.GrudgeMinImpact)));
+        if (guilty == Player && Player.Ai == null && victim.Ai != null && before < Physics.GrudgeRival &&
+            victim.GrudgeAgainst(guilty) >= Physics.GrudgeRival)
+            Radio.RivalAngry(victim);
     }
 
     private double _lastDamageMessage = -10;

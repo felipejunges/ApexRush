@@ -223,6 +223,24 @@ public static class Physics
     /// <summary>A computer driver stranded with at least this much damage calls the tow truck (repairs) instead of waiting for the marshals.</summary>
     public const double AiTowDamage = 0.7;
 
+    // Rivalries: a driver who is hit holds a grudge (0..1) against the car to blame.
+    /// <summary>Contacts softer than this (m/s) are forgiven...</summary>
+    public const double GrudgeMinImpact = 5;
+
+    /// <summary>...harder ones add this much per m/s above it, and at least <see cref="GrudgeMin"/>.</summary>
+    public const double GrudgePerSpeed = 0.08;
+
+    public const double GrudgeMin = 0.25;
+
+    /// <summary>One car is to blame when it was moving towards the other this much faster (m/s) than the other way round.</summary>
+    public const double GrudgeBlameMargin = 2;
+
+    /// <summary>From this grudge on, the driver is a rival: attacks and defends harder against that car.</summary>
+    public const double GrudgeRival = 0.4;
+
+    /// <summary>Seconds a full grudge takes to cool down.</summary>
+    public const double GrudgeCoolTime = 200;
+
     // Rebounds and spins (car-to-car and wall impacts)
     /// <summary>Share of the closing speed given back as rebound: car against car, car against wall.</summary>
     public const double CarRestitution = 0.5;
@@ -529,6 +547,9 @@ public sealed class Car
         SlideAmount = speed * Math.Abs(Math.Sin(slip));
     }
 
+    /// <summary>Velocity just before the contacts of this step were resolved.</summary>
+    public Vec2 LastVelocity { get; set; }
+
     private void StopSliding()
     {
         LostControl = false;
@@ -647,6 +668,24 @@ public sealed class Car
     public double LastCarContact { get; set; } = double.NegativeInfinity;
 
     public Car? LastCarContactWith { get; set; }
+
+    private readonly Dictionary<Car, double> _grudges = new();
+
+    /// <summary>How angry this driver is with <paramref name="other"/>, 0..1 (see <see cref="Physics.GrudgeRival"/>).</summary>
+    public double GrudgeAgainst(Car other) => _grudges.GetValueOrDefault(other);
+
+    public void AddGrudge(Car other, double amount) => _grudges[other] = Math.Min(1, GrudgeAgainst(other) + amount);
+
+    public void CoolDown(double dt)
+    {
+        if (_grudges.Count == 0) return;
+        foreach (var other in new List<Car>(_grudges.Keys))
+        {
+            var left = _grudges[other] - dt / Physics.GrudgeCoolTime;
+            if (left > 0) _grudges[other] = left;
+            else _grudges.Remove(other);
+        }
+    }
 
     /// <summary>Tow time to sit out in the box before the crew can work on the car (s).</summary>
     public double TowPenaltyTime { get; set; }

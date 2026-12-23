@@ -26,6 +26,8 @@ public sealed class RaceCanvas : Control
     private readonly HashSet<Key> _keys = new();
     private bool _showCornerHints = true;
     private bool _debug;
+    private bool _showGhost;
+    private bool _showRadio = true;
     private Audio.CarAudio? _audio;
     private bool _showGuide;
     private bool _pausedBeforeGuide;
@@ -56,6 +58,7 @@ public sealed class RaceCanvas : Control
             _race = value;
             _visual = value != null ? new TrackVisual(value.Track) : null;
             if (value != null) _showCornerHints = value.Settings.BrakingGuide;
+            if (value != null) _showGhost = value.IsOpenSession; // V shows it in the race too
             if (value != null) _camera = value.Player.Position;
             InvalidateVisual();
         }
@@ -201,6 +204,15 @@ public sealed class RaceCanvas : Control
             case Key.H:
                 _showCornerHints = !_showCornerHints;
                 break;
+            case Key.V when !repeat:
+                _showGhost = !_showGhost;
+                _race.Message(!_showGhost ? "Ghost off (V)" : _race.Ghost.Ghost is { } g ? $"Ghost on: your {MathUtil.FormatTime(g.Time)} lap (V)" : "Ghost on: complete a lap to record one (V)",
+                    Color.FromRgb(160, 220, 255), 2);
+                break;
+            case Key.B when !repeat:
+                _showRadio = !_showRadio;
+                _race.Message(_showRadio ? "Team radio on (B)" : "Team radio off (B)", Color.FromRgb(200, 200, 200), 1.5);
+                break;
             case Key.F3:
                 _debug = !_debug;
                 break;
@@ -275,6 +287,7 @@ public sealed class RaceCanvas : Control
             // Cars under the bridge, then the bridge deck, then cars on it (figure-of-eight tracks).
             foreach (var upper in new[] { false, true })
             {
+                DrawGhost(ctx, upper);
                 foreach (var car in _race.Cars.OrderBy(c => c.IsPlayer ? 1 : 0))
                 {
                     if ((!car.InPitLane && track.OnBridge(car.TrackS)) != upper) continue;
@@ -605,6 +618,60 @@ public sealed class RaceCanvas : Control
             ctx.DrawEllipse(null, PlayerRingPen, P(car.Position), 3.6, 3.6);
     }
 
+    private static readonly IBrush GhostBrush = new ImmutableSolidColorBrush(Color.FromRgb(170, 225, 255));
+
+    /// <summary>The player's fastest recorded lap, as a see-through car (on the level it was on at a bridge).</summary>
+    private void DrawGhost(DrawingContext ctx, bool upper)
+    {
+        var rec = _race!.Ghost;
+        if (!_showGhost || !rec.Running || rec.Ghost is not { } ghost || rec.LapTime > ghost.Time) return;
+        var (pos, heading, distance) = ghost.At(rec.LapTime);
+        if (_race.Track.OnBridge(distance) != upper) return;
+        using var opacity = ctx.PushOpacity(0.45);
+        using (ctx.PushTransform(Matrix.CreateRotation(heading) * Matrix.CreateTranslation(pos.X, pos.Y)))
+        {
+            foreach (var side in new[] { -1.15, 0.7 })
+            {
+                ctx.FillRectangle(GhostBrush, new Rect(-2.0, side, 1.0, 0.45));
+                ctx.FillRectangle(GhostBrush, new Rect(0.9, side, 0.9, 0.45));
+            }
+            ctx.FillRectangle(GhostBrush, new Rect(-2.45, -0.95, 0.4, 1.9)); // rear wing
+            ctx.FillRectangle(GhostBrush, new Rect(-2.0, -0.6, 3.9, 1.2), 0.5f);
+            ctx.FillRectangle(GhostBrush, new Rect(2.0, -1.0, 0.35, 2.0)); // front wing
+            ctx.DrawEllipse(CockpitBrush, null, new Point(-0.1, 0), 0.75, 0.35);
+        }
+    }
+
+    /// <summary>Under the position panel: time gained or lost to the ghost at this point of the lap.</summary>
+    private void DrawGhostDelta(DrawingContext ctx)
+    {
+        var rec = _race!.Ghost;
+        if (!_showGhost || rec.Ghost is not { } ghost) return;
+        ctx.FillRectangle(Hud.Panel, new Rect(12, 190, 250, 30), 8);
+        Text(ctx, $"GHOST {MathUtil.FormatTime(ghost.Time)}", 24, 197, 12, GhostBrush, true);
+        if (!rec.Running || double.IsNaN(rec.Delta)) return;
+        Text(ctx, rec.Delta.ToString("+0.00;-0.00;0.00"), 250, 194, 16, rec.Delta <= 0 ? Hud.Green : Hud.Red, true, TextAlign.Right);
+    }
+
+    /// <summary>Team radio: the engineer's message, wrapped, on the left between the two panels.</summary>
+    private void DrawRadio(DrawingContext ctx)
+    {
+        var radio = _race!.Radio;
+        if (!_showRadio || !radio.IsTalking) return;
+        var lines = new List<string> { "" };
+        foreach (var word in radio.Text.Split(' '))
+        {
+            if (lines[^1].Length + word.Length > 34) lines.Add("");
+            lines[^1] += (lines[^1].Length > 0 ? " " : "") + word;
+        }
+
+        const double y = 230;
+        ctx.FillRectangle(Hud.Panel, new Rect(12, y, 290, 34 + lines.Count * 18), 8);
+        ctx.FillRectangle(Hud.Cyan, new Rect(12, y + 6, 4, 22 + lines.Count * 18), 2);
+        Text(ctx, "TEAM RADIO", 26, y + 7, 11, Hud.Cyan, true);
+        for (var i = 0; i < lines.Count; i++) Text(ctx, lines[i], 26, y + 25 + i * 18, 14, Hud.White, true);
+    }
+
     private static Color Darken(Color c, double f) => Color.FromRgb((byte)(c.R * f), (byte)(c.G * f), (byte)(c.B * f));
 
     private void DrawNameTags(DrawingContext ctx, Matrix world, double w, double h)
@@ -615,7 +682,8 @@ public sealed class RaceCanvas : Control
             var sp = new Point(car.Position.X, car.Position.Y).Transform(world);
             if (sp.X < -50 || sp.Y < -50 || sp.X > w + 50 || sp.Y > h + 50) continue;
             var pos = _race.PositionOf(car);
-            Text(ctx, $"P{pos} {car.Name}", sp.X, sp.Y - 26, 11, Hud.White, true, TextAlign.Center, Hud.TagBg);
+            var angry = _race.Player.Ai == null && car.GrudgeAgainst(_race.Player) >= Physics.GrudgeRival; // holds a grudge against the player
+            Text(ctx, angry ? $"P{pos} {car.Name} - ANGRY" : $"P{pos} {car.Name}", sp.X, sp.Y - 26, 11, angry ? Hud.Red : Hud.White, true, TextAlign.Center, Hud.TagBg);
         }
     }
 
@@ -750,6 +818,8 @@ public sealed class RaceCanvas : Control
         DrawStandings(ctx, w, h);
         DrawCarStatus(ctx, h);
         DrawMinimap(ctx, w, h);
+        DrawGhostDelta(ctx);
+        DrawRadio(ctx);
         DrawLightsAndMessages(ctx, w, h);
 
         if (_showGuide)

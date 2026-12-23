@@ -220,6 +220,9 @@ public sealed class AiDriver
 
         // Wedged against another car: no ghosting - the race strands the cars (Race.UpdateStranded) and the marshals free them.
         var overtakeGap = 22 + 14 * Aggression;
+        foreach (var other in cars)
+            if (other != car && car.GrudgeAgainst(other) >= Physics.GrudgeRival && track.SignedDelta(other.TrackS, car.TrackS) is > 0 and < 40)
+                overtakeGap = 38;
         var vscOn = race.VscActive;
         var followRoom = vscOn ? Physics.VscFollowRoom : 9 - 4 * Aggression;
 
@@ -257,6 +260,23 @@ public sealed class AiDriver
         else if (ahead == null || aheadGap > 40)
         {
             _laneTarget = 0;
+        }
+
+        // Grudges: go after the car that hit us (look for a way past earlier, follow closer, brake a little later)...
+        var chase = ahead != null && mayPass && aheadGap < 40 ? car.GrudgeAgainst(ahead) : 0;
+        if (chase < Physics.GrudgeRival || race.RedFlag || car.Finished) chase = 0;
+        followRoom -= 2.5 * chase;
+        // ...and on a straight, move across in front of it when it comes from behind.
+        if (!vscOn && !race.RedFlag && !car.Finished && !car.PitRequested && !car.HasLostWheel && (ahead == null || aheadGap > overtakeGap) && race.OnStraight(car))
+        {
+            foreach (var other in cars)
+            {
+                if (other == car || other.InPitLane || other.GhostTimer > 0 || car.GrudgeAgainst(other) < Physics.GrudgeRival) continue;
+                var behind = track.SignedDelta(car.TrackS, other.TrackS);
+                if (behind < 9 || behind > 30 || other.Speed < car.Speed - 1) continue; // too close: no swerving into it
+                _laneTarget = MathUtil.Clamp(other.Lateral, -maxLane, maxLane) - lineOffsetHere;
+                break;
+            }
         }
 
         // Blue flag on a straight: move over to the side away from the faster car (corners are driven normally).
@@ -299,12 +319,14 @@ public sealed class AiDriver
         if (_stopForTow) _laneTarget = (car.Lateral < 0 ? -1 : 1) * maxLane - lineOffsetHere;
 
         // Side awareness: keep a car's width of room from anyone alongside.
-        const double sideGap = 3.4;
+        const double usualSideGap = 3.4;
         foreach (var other in cars)
         {
             if (other == car || other.InPitLane || other.GhostTimer > 0 || car.GhostTimer > 0) continue;
             var ds = track.WrapS(other.TrackS - car.TrackS + track.Length / 2) - track.Length / 2;
             if (Math.Abs(ds) > 6.5) continue;
+            var grudge = vscOn ? 0 : car.GrudgeAgainst(other);
+            var sideGap = grudge >= Physics.GrudgeRival ? usualSideGap - 0.6 * grudge : usualSideGap; // gives a rival less room
             var desired = lineOffsetHere + _laneTarget;
             var diff = desired - other.Lateral;
             if (Math.Abs(diff) >= sideGap) continue;
@@ -366,8 +388,8 @@ public sealed class AiDriver
 
         // --- Speed planning ---
         var vsc = race.VscActive;
-        var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise)) * (vsc ? Physics.VscCornerFactor : 1);
-        var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise)) * 0.85 * car.WheelBrakeFactor;
+        var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise) * (1 + 0.02 * chase)) * (vsc ? Physics.VscCornerFactor : 1);
+        var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise) * (1 + 0.05 * chase)) * 0.85 * car.WheelBrakeFactor;
         var liftDist = v * Physics.AiLiftWindow;
         var brakeDist = v * v / (2 * decel) + 20 + liftDist;
         var startIdx = car.TrackIndex;

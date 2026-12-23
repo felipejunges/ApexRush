@@ -74,6 +74,9 @@ public sealed class Track
     /// <summary>Lateral offset of the pit boxes (outer side of the lane).</summary>
     public double PitBoxLateral => PitOffset + PitSign * 1.8;
 
+    /// <summary>Where the row of pit boxes begins: always on the main straight, even with an earlier pit entry.</summary>
+    public double PitBoxesStartS { get; }
+
     public int PitBoxCount { get; }
 
     /// <summary>"LEFT" or "RIGHT" relative to the driving direction.</summary>
@@ -152,10 +155,12 @@ public sealed class Track
         DrsZoneStart = Length - straightBefore + 30;
         DrsZoneLength = straightBefore + straightAfter - 90;
         PitSign = def.PitSide >= 0 ? 1 : -1;
-        PitEntryS = -Math.Min(140, straightBefore * 0.78);
+        var entryOnStraight = -Math.Min(140, straightBefore * 0.78);
+        PitEntryS = def.PitEntryBefore > 0 ? -def.PitEntryBefore : entryOnStraight;
+        PitBoxesStartS = entryOnStraight + PitTransition + 15;
         PitExitS = Math.Min(160, straightAfter * 0.7);
         PitOffset = PitSign * (HalfWidth + 9);
-        PitBoxCount = Math.Max(1, (int)((PitLaneEndS - PitLaneStartS - 30) / PitBoxSpacing));
+        PitBoxCount = Math.Max(1, (int)((PitLaneEndS - PitBoxesStartS - 15) / PitBoxSpacing));
 
         if (def.HasBridge || def.HasLevelCrossing) FindCrossover(def.HasBridge);
 
@@ -586,7 +591,7 @@ public sealed class Track
     }
 
     /// <summary>Signed position of the centre of pit box <paramref name="slot"/>.</summary>
-    public double PitBoxS(int slot) => PitLaneStartS + 15 + PitBoxSpacing / 2 + (slot % PitBoxCount) * PitBoxSpacing;
+    public double PitBoxS(int slot) => PitBoxesStartS + PitBoxSpacing / 2 + (slot % PitBoxCount) * PitBoxSpacing;
 
     /// <summary>Distance along the track until the pit entry.</summary>
     public double DistanceToPitEntry(double s) => WrapS(PitEntryS - s);

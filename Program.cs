@@ -16,6 +16,7 @@ sealed class Program
         {
             Models.LapRecords.Enabled = false;
             Models.FuelLog.Enabled = false;
+            Models.GhostLaps.Enabled = false;
             Models.Simulation.Run();
             return;
         }

@@ -50,6 +50,12 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// <summary>Which side of the main straight the pit lane is placed (+1 / -1).</summary>
     public int PitSide { get; init; } = -1;
 
+    /// <summary>
+    /// Where the pit road leaves the track, in metres before the start line (it then runs around the last corner beside
+    /// the track). 0 = automatic: on the main straight. The pit boxes stay on the main straight either way.
+    /// </summary>
+    public double PitEntryBefore { get; init; }
+
     private Track? _built;
     public Track Build() => _built ??= new Track(this);
 
@@ -439,7 +445,8 @@ public static class TrackLibrary
                 (-300, 300), (250, -250)),                         // diagonal through the junction
             HasLevelCrossing = true,
             GrassColor = Color.FromRgb(120, 105, 75), SceneryColor = Color.FromRgb(90, 90, 95),
-            Scenery = SceneryKind.Buildings, PitSide = -1, WallMargin = 2.5
+            Scenery = SceneryKind.Buildings, PitSide = -1, WallMargin = 2.5,
+            PitEntryBefore = 310 // on the diagonal after the junction, before the last corner
         },
     };
 }

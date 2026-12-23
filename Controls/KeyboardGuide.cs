@@ -62,6 +62,8 @@ public static class KeyboardGuide
             ["T"] = new(Group.Pits, "Next tyre", "Choose the tyre compound for the next stop (soft / hard)", "Tyre"),
             ["G"] = new(Group.Pits, "Tow truck", "Car stopped (stuck, too damaged or out of fuel): call the tow truck. It takes the car to your pit box - slowly, 1.5x the time to drive there - and the crew services it", "Tow"),
             ["H"] = new(Group.View, "Hints", "Show / hide the corner braking hints"),
+            ["V"] = new(Group.View, "Ghost", "Show / hide the ghost of your fastest recorded lap on this track, and the gap to it (on by default in practice / qualifying)"),
+            ["B"] = new(Group.View, "Team radio", "Team radio messages on / off", "Radio"),
             ["Plus"] = new(Group.View, "Zoom in", "Zoom in (also numpad +)", "Zoom"),
             ["Minus"] = new(Group.View, "Zoom out", "Zoom out (also numpad -)", "Zoom"),
             ["F1"] = new(Group.View, "This guide", "Show this keyboard guide (pauses the game)", "Help"),
