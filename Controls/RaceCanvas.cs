@@ -878,6 +878,7 @@ public sealed class RaceCanvas : Control
         for (var i = 0; i < Physics.KersMaxMode; i++)
             ctx.FillRectangle(i < p.KersMode ? Hud.Orange : Hud.BarBg, new Rect(178 + i * 12, y + 3, 9, 10), 2);
         var (kersText, kersBrush) = p.KersDeploying ? ("DEPLOY", Hud.Orange)
+            : p.KersVscCharge ? p.KersBattery < 1 ? ("VSC CHARGE", Hud.Green) : ("FULL", Hud.Green)
             : p.KersCoastHarvesting ? ("AUTO CHG", Hud.Green)
             : p.KersCharging ? ("CHARGE", Hud.Green)
             : p.KersMode == 0 ? ("SAVING", Hud.Grey)
@@ -1132,7 +1133,7 @@ public sealed class RaceCanvas : Control
         var rect = new Rect(w / 2 - width / 2, y, width, height);
         ctx.FillRectangle(on ? VscBrush : Hud.Panel, rect, 10);
         Text(ctx, race.VscEnding ? "VSC ENDING" : "VIRTUAL SAFETY CAR", w / 2, y + 4, 28, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
-        Text(ctx, $"limit {Physics.VscSpeed * 3.6:0} km/h - no overtaking", w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
+        Text(ctx, $"limit {Physics.VscSpeed * 3.6:0} km/h - no overtaking - KERS charging", w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
     }
 
     private void DrawPitService(DrawingContext ctx, double w)

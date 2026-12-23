@@ -439,7 +439,7 @@ public static class TrackLibrary
                 (-300, 300), (250, -250)),                         // diagonal through the junction
             HasLevelCrossing = true,
             GrassColor = Color.FromRgb(120, 105, 75), SceneryColor = Color.FromRgb(90, 90, 95),
-            Scenery = SceneryKind.Buildings, PitSide = -1
+            Scenery = SceneryKind.Buildings, PitSide = -1, WallMargin = 2.5
         },
     };
 }

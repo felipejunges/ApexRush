@@ -181,7 +181,7 @@ public sealed class AiDriver
             return;
         }
 
-        if (!_wheelLossDecided && race.State == RaceState.Running && !race.RedFlag)
+        if (!_wheelLossDecided && race.State != RaceState.Countdown && !race.RedFlag)
         {
             _wheelLossDecided = true;
             _stopForTow = race.TowPaysOff(car);

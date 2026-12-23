@@ -1239,6 +1239,7 @@ public sealed class Race
             {
                 c.StoppedTimer = 0;
                 c.DrsAllowed = false;
+                c.KersVscCharge = false;
                 c.SpeedCap = c.InPitLane ? double.PositiveInfinity : Math.Max(0, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.RedFlagSlowRate * dt);
             }
             return;
@@ -1312,9 +1313,12 @@ public sealed class Race
         }
 
         foreach (var c in Cars)
+        {
+            c.KersVscCharge = VscActive;
             c.SpeedCap = VscActive && !c.InPitLane
                 ? Math.Max(Physics.VscSpeed, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.VscSlowRate * dt)
                 : double.PositiveInfinity;
+        }
     }
 
     private void ClearVscOrder()
@@ -1490,7 +1494,8 @@ public sealed class Race
     /// </summary>
     private void UpdateStranded(Car car, double dt)
     {
-        if (car.InPitLane || State != RaceState.Running || RedFlag)
+        // Also once the player has finished (State is Finished then): the others are still racing.
+        if (car.InPitLane || State == RaceState.Countdown || RedFlag)
         {
             car.StuckTimer = 0;
             return;
@@ -1521,7 +1526,8 @@ public sealed class Race
         var atCar = Time - car.LastCarContact < 1.0;
         var dry = car.EngineStopped;
         car.StuckTimer = (atWall || atCar || dry) && car.Velocity.Length < Physics.StuckSpeed ? car.StuckTimer + dt : 0;
-        if (car.StuckTimer < Physics.StuckTime) return;
+        var gridlocked = car.Ai != null && car.StoppedTimer > Physics.GridlockTime;
+        if (car.StuckTimer < Physics.StuckTime && !gridlocked) return;
         Strand(car);
         if (dry)
             Message(car.IsPlayer
@@ -1532,7 +1538,7 @@ public sealed class Race
             Message($"STUCK - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s, or press G for the tow truck",
                 Color.FromRgb(255, 80, 80), 4);
         else if (car.Ai != null && !car.HasLostWheel && car.Damage < Physics.AiTowDamage)
-            Message(atCar ? $"{car.Name} is stuck with {car.LastCarContactWith?.Name ?? "another car"}" : $"{car.Name} is stuck in the wall",
+            Message(gridlocked && !atCar && !atWall ? $"{car.Name} is stopped on track" : atCar ? $"{car.Name} is stuck with {car.LastCarContactWith?.Name ?? "another car"}" : $"{car.Name} is stuck in the wall",
                 Color.FromRgb(255, 210, 40), 3);
     }
 
@@ -1550,7 +1556,7 @@ public sealed class Race
     /// </summary>
     public void RequestTow(Car car)
     {
-        if (car.TowRequested || car.Finished || car.InPitLane || State != RaceState.Running || RedFlag) return;
+        if (car.TowRequested || car.Finished || car.InPitLane || State == RaceState.Countdown || RedFlag) return;
         if (!car.Stranded && car.Velocity.Length > Physics.TowRequestSpeed)
         {
             if (car.IsPlayer) Message("Stop the car first to call the tow truck (G)", Color.FromRgb(255, 160, 60), 2);

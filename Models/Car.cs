@@ -112,6 +112,9 @@ public static class Physics
     /// <summary>Auto charge, off the throttle: battery fraction recovered per second (at speed), on top of the brake charge.</summary>
     public const double KersCoastChargeRate = 0.12;
 
+    /// <summary>Virtual safety car: battery fraction recovered per second whatever the driver does (empty to full in 8 s, well within <see cref="VscMinTime"/>).</summary>
+    public const double KersVscChargeRate = 0.125;
+
     /// <summary>Extra deceleration (m/s²) from the generator while auto charging off the throttle.</summary>
     public const double KersCoastDecel = 5;
     /// <summary>Longest lift-and-coast a computer driver does before a braking point (s); each driver picks their own up to this.</summary>
@@ -165,6 +168,9 @@ public static class Physics
 
     /// <summary>...for this long (s) is stranded: the virtual safety car comes out and the marshals recover it.</summary>
     public const double StuckTime = 2;
+
+    /// <summary>A computer driver stopped on track this long (s) without touching anything (cars waiting for each other) is stranded too.</summary>
+    public const double GridlockTime = 10;
 
     /// <summary>Seconds the marshals need to put a stranded car back on the track.</summary>
     public const double MarshalRecoveryTime = 6;
@@ -593,6 +599,9 @@ public sealed class Car
     /// </summary>
     public bool AutoCharge { get; set; } = true;
 
+    /// <summary>The virtual safety car is out: the battery charges by itself up to full and is not used. Set by the race each step.</summary>
+    public bool KersVscCharge { get; set; }
+
     /// <summary>Auto charge is harvesting right now (off the throttle, coasting or braking).</summary>
     public bool KersCoastHarvesting { get; private set; }
 
@@ -811,7 +820,7 @@ public sealed class Car
 
         // KERS: deploy while the engine is pulling, recharge under braking.
         var kersShare = (double)KersMode / Physics.KersMaxMode;
-        KersDeploying = kersShare > 0 && KersBattery > 0 && throttle > 0.5 && Speed < top && !InPitLane && !Finished;
+        KersDeploying = !KersVscCharge && kersShare > 0 && KersBattery > 0 && throttle > 0.5 && Speed < top && !InPitLane && !Finished;
         KersCharging = brake > 0 && Speed > 5 && KersBattery < 1;
         // Auto charge: off the throttle, the generator recharges the battery (and slows the car when coasting).
         // Under braking it keeps harvesting on top of the brake charge; its extra drag only applies when coasting
@@ -825,6 +834,11 @@ public sealed class Car
         }
         if (KersDeploying) KersBattery = Math.Max(0, KersBattery - kersShare / Physics.KersFullDeployTime * dt);
         if (KersCharging) KersBattery = Math.Min(1, KersBattery + Physics.KersChargeRate * brake * Math.Min(1, Speed / 30) * dt);
+        if (KersVscCharge && KersBattery < 1)
+        {
+            KersBattery = Math.Min(1, KersBattery + Physics.KersVscChargeRate * dt);
+            KersCharging = true;
+        }
         var kers = KersDeploying ? 1 + Physics.KersPowerBoost * kersShare : 1;
 
         var dbg = Dbg;
