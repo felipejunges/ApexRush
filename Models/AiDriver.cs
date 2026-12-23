@@ -166,16 +166,62 @@ public sealed class AiDriver
         _laneOffset = _laneTarget = 0;
         _liftTimer = _liftWindowTime = _mistakeTimer = 0;
         _liftUsed = false;
+        _wheelLossDecided = _stopForTow = false;
+    }
+
+    // Lost wheel: decided once, when it happens - stop and call the tow truck, or limp to the pits / the finish.
+    private bool _wheelLossDecided;
+    private bool _stopForTow;
+
+    private void DecideOnLostWheel(Car car, Race race)
+    {
+        if (!car.HasLostWheel || car.InPitLane || car.Finished)
+        {
+            _wheelLossDecided = _stopForTow = false;
+            return;
+        }
+
+        if (!_wheelLossDecided && race.State == RaceState.Running && !race.RedFlag)
+        {
+            _wheelLossDecided = true;
+            _stopForTow = race.TowPaysOff(car);
+            car.PitRequested = !_stopForTow && !race.OnFinalLap(car);
+        }
+
+        if (_stopForTow && car.Velocity.Length < Physics.TowRequestSpeed) race.RequestTow(car);
+    }
+
+    /// <summary>
+    /// Under the VSC: speed that keeps the car in a single file. Alongside a car that is ahead in the race, drop back
+    /// behind it (cars side by side when the VSC came out would otherwise stay that way, both held to the same limit);
+    /// in line behind a car, keep <paramref name="followRoom"/> to it. Not against a car giving a place back.
+    /// </summary>
+    private static double VscSingleFileSpeed(Car car, Track track, IReadOnlyList<Car> cars, Race race, Car? ahead, double aheadGap, double followRoom)
+    {
+        var speed = double.PositiveInfinity;
+        foreach (var other in cars)
+        {
+            if (other == car || other.InPitLane || other.Finished || other.Stranded || race.VscMayPass(car, other)) continue;
+            var ds = track.SignedDelta(other.TrackS, car.TrackS);
+            if (Math.Abs(ds) > 8 || Math.Abs(other.Lateral - car.Lateral) < 2.8 || other.Progress <= car.Progress) continue;
+            speed = Math.Min(speed, other.Speed - 4); // alongside, and it is ahead: slot in behind it
+        }
+
+        if (ahead != null && !race.VscMayPass(car, ahead) && Math.Abs(ahead.Lateral - car.Lateral) < 2.8 && aheadGap < followRoom)
+            speed = Math.Min(speed, ahead.Speed - 1 - (followRoom - aheadGap) * 0.3);
+        return Math.Max(speed, 0);
     }
 
     public void Drive(Car car, Track track, IReadOnlyList<Car> cars, double dt, Race race)
     {
         var v = Math.Max(car.Speed, 0.1);
         UpdateForm(dt);
+        DecideOnLostWheel(car, race);
 
         // Wedged against another car: no ghosting - the race strands the cars (Race.UpdateStranded) and the marshals free them.
         var overtakeGap = 22 + 14 * Aggression;
-        var followRoom = 9 - 4 * Aggression;
+        var vscOn = race.VscActive;
+        var followRoom = vscOn ? Physics.VscFollowRoom : 9 - 4 * Aggression;
 
         // --- Traffic: find car directly ahead ---
         Car? ahead = null;
@@ -193,7 +239,10 @@ public sealed class AiDriver
 
         var lineOffsetHere = track.LineOffsetAt(car.TrackS);
         var maxLane = track.HalfWidth - 2.2;
-        if (ahead != null && !race.VscActive && !race.RedFlag && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
+        // Under the VSC: single file on the racing line, no fighting - except to take back a place given back.
+        var mayPass = ahead != null && (!vscOn || race.VscMayPass(car, ahead));
+        if (vscOn && !mayPass) _laneTarget = 0;
+        if (ahead != null && mayPass && !race.RedFlag && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
         {
             // Pick the side with more room relative to the car ahead.
             var left = ahead.Lateral - 3.8;
@@ -219,6 +268,14 @@ public sealed class AiDriver
             _laneTarget = side * maxLane - lineOffsetHere;
         }
 
+        // VSC: gained a place - move aside (once the car is close behind) and let it back past.
+        var giveBackTo = vscOn ? race.VscGiveBackTo(car) : null;
+        if (giveBackTo != null && !yielding && track.SignedDelta(car.TrackS, giveBackTo.TrackS) < 60)
+        {
+            var side = giveBackTo.Lateral >= car.Lateral ? -1 : 1;
+            _laneTarget = side * maxLane - lineOffsetHere;
+        }
+
         // Stranded car ahead (double yellow): move to the side of the track with room to get past it.
         var stuck = race.StrandedAhead(car, Physics.StuckCarWarningDistance, out var stuckGap);
         if (stuck != null && !yielding)
@@ -237,6 +294,9 @@ public sealed class AiDriver
                 _laneTarget = chosen - lineThere;
             }
         }
+
+        // Lost a wheel and stopping for the tow truck: pull over to the edge, out of the way.
+        if (_stopForTow) _laneTarget = (car.Lateral < 0 ? -1 : 1) * maxLane - lineOffsetHere;
 
         // Side awareness: keep a car's width of room from anyone alongside.
         const double sideGap = 3.4;
@@ -307,7 +367,7 @@ public sealed class AiDriver
         // --- Speed planning ---
         var vsc = race.VscActive;
         var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise)) * (vsc ? Physics.VscCornerFactor : 1);
-        var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise)) * 0.85;
+        var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise)) * 0.85 * car.WheelBrakeFactor;
         var liftDist = v * Physics.AiLiftWindow;
         var brakeDist = v * v / (2 * decel) + 20 + liftDist;
         var startIdx = car.TrackIndex;
@@ -331,6 +391,7 @@ public sealed class AiDriver
         }
 
         if (car.EngineStopped && car.Speed < 15) targetSpeed = 0; // out of fuel: come to a stop and call the tow truck
+        if (_stopForTow) targetSpeed = 0;
         if (turningAround) targetSpeed = Math.Min(targetSpeed, 12);
         targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car / red flag
 
@@ -346,7 +407,10 @@ public sealed class AiDriver
             targetSpeed = Math.Min(targetSpeed, Math.Sqrt(ahead.Speed * ahead.Speed + 2 * decel * room) - 0.3);
         }
 
+        if (vscOn) targetSpeed = Math.Min(targetSpeed, VscSingleFileSpeed(car, track, cars, race, ahead, aheadGap, followRoom));
+
         if (pitBlocked) targetSpeed = Math.Min(targetSpeed, car.Speed - 1.5);
+        if (giveBackTo != null) targetSpeed = Math.Min(targetSpeed, Physics.VscGiveBackSpeed);
 
         // Blue flag on a straight: ease off so the faster car gets by quickly.
         if (yielding)
@@ -379,7 +443,7 @@ public sealed class AiDriver
             car.Throttle = 0;
             car.Brake = MathUtil.Clamp((car.Speed - targetSpeed) / 4, 0.15, 1);
             // Letting a car through: slow down firmly, never stamp on the brakes in front of it.
-            if (yielding) car.Brake = Math.Min(car.Brake, _yieldGentle ? 0.12 : Physics.BlueFlagMaxBrake);
+            if (yielding || giveBackTo != null) car.Brake = Math.Min(car.Brake, _yieldGentle ? 0.12 : Physics.BlueFlagMaxBrake);
         }
         else if (Lifting(car, track, liftSpeed, liftCornerSpeed, ahead != null && aheadGap / Math.Max(v, 20) < 1.0, dt))
         {

@@ -60,7 +60,7 @@ public static class KeyboardGuide
             ["C"] = new(Group.Power, "Auto charge", "Toggle KERS auto charge: also charges whenever you are off the throttle, braking included (and slows you when coasting)", "Auto"),
             ["P"] = new(Group.Pits, "Pit / Release", "Request a pit stop (entering the pit lane opens the pit plan: tyres, fuel, repairs). In the box: stop fuelling and release the car", "Pit"),
             ["T"] = new(Group.Pits, "Next tyre", "Choose the tyre compound for the next stop (soft / hard)", "Tyre"),
-            ["G"] = new(Group.Pits, "Tow truck", "Car stopped (stuck, too damaged or out of fuel): call the tow truck. It takes the car to your pit box - slowly, 3x the time to drive there - and the crew services it", "Tow"),
+            ["G"] = new(Group.Pits, "Tow truck", "Car stopped (stuck, too damaged or out of fuel): call the tow truck. It takes the car to your pit box - slowly, 1.5x the time to drive there - and the crew services it", "Tow"),
             ["H"] = new(Group.View, "Hints", "Show / hide the corner braking hints"),
             ["Plus"] = new(Group.View, "Zoom in", "Zoom in (also numpad +)", "Zoom"),
             ["Minus"] = new(Group.View, "Zoom out", "Zoom out (also numpad -)", "Zoom"),

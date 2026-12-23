@@ -15,6 +15,7 @@ sealed class Program
         if (args.Contains("--sim"))
         {
             Models.LapRecords.Enabled = false;
+            Models.FuelLog.Enabled = false;
             Models.Simulation.Run();
             return;
         }

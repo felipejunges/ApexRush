@@ -38,6 +38,16 @@ public enum PitPhase
     Garage
 }
 
+/// <summary>A wheel torn off in a crash.</summary>
+public enum WheelPosition
+{
+    None,
+    FrontLeft,
+    FrontRight,
+    RearLeft,
+    RearRight
+}
+
 public static class Physics
 {
     public const double TopSpeed = 80; // m/s (~288 km/h)
@@ -171,11 +181,32 @@ public static class Physics
     /// <summary>Seconds between "VSC ending" and the green flag.</summary>
     public const double VscEndingTime = 4;
 
-    /// <summary>The tow truck reaches a car this many seconds after the driver called it (the VSC is out meanwhile).</summary>
+    /// <summary>VSC trigger: a car on track slower than this (m/s) counts as stopped...</summary>
+    public const double VscStopSpeed = 3;
+
+    /// <summary>...and one stopped for longer than this (s) brings out the VSC.</summary>
+    public const double VscStopTime = 3.5;
+
+    /// <summary>The VSC stays out at least this long (s, "VSC ending" included), even once nobody is stopped.</summary>
+    public const double VscMinTime = 12;
+
+    /// <summary>VSC trigger: this many cars (or more) spun round on track at the same time (facing more than 90° off the track direction).</summary>
+    public const int VscSpinningCars = 3;
+
+    /// <summary>Under the VSC the cars run single file on the racing line, this far (m) behind the car ahead.</summary>
+    public const double VscFollowRoom = 15;
+
+    /// <summary>A car that gained a place under the VSC slows to this (m/s) and moves aside to give it back.</summary>
+    public const double VscGiveBackSpeed = 20;
+
+    /// <summary>The VSC waits at most this long (s) for the places to be given back before it ends anyway.</summary>
+    public const double VscGiveBackMaxTime = 30;
+
+    /// <summary>The tow truck reaches a car this many seconds after the driver called it.</summary>
     public const double TowDelay = 6;
 
     /// <summary>Tow time: held in the box for this many times the time the car would have needed to drive there.</summary>
-    public const double TowPenaltyFactor = 3;
+    public const double TowPenaltyFactor = 1.5;
 
     /// <summary>The tow truck can only be called with the car (almost) stopped, m/s.</summary>
     public const double TowRequestSpeed = 3;
@@ -232,6 +263,65 @@ public static class Physics
     public const double MaxSlideFriction = 30;
     public const double OffTrackSlideFactor = 1.5;
 
+    // Loss of control: a hard off-centre hit at speed breaks all four tyres loose (Car.LostControl).
+    /// <summary>An impact that leaves the car turning at least this fast (rad/s)...</summary>
+    public const double LoseControlRate = 3;
+
+    /// <summary>...while moving at least this fast (m/s) sends it into a real spin.</summary>
+    public const double LoseControlMinSpeed = 12;
+
+    /// <summary>In a spin the car swaps ends: yaw acceleration (rad/s²) that swings the tail round, strongest broadside.</summary>
+    public const double SpinSwing = 7;
+
+    /// <summary>Yaw acceleration (rad/s²) of full steering lock in a spin: enough to catch a small slide, not a big one.</summary>
+    public const double SpinCounterSteer = 4;
+
+    /// <summary>Share of the yaw rate that dies away per second in a spin.</summary>
+    public const double SpinDamping = 0.6;
+
+    /// <summary>Deceleration (m/s²) of a spinning car sliding nose or tail first...</summary>
+    public const double SpinFriction = 12;
+
+    /// <summary>...and the extra when it slides broadside.</summary>
+    public const double SpinSideFriction = 12;
+
+    /// <summary>The tyres bite again below this speed (m/s), or when the slide has been caught (nose this close, rad, to the direction of travel).</summary>
+    public const double SpinEndSpeed = 6;
+
+    public const double SpinCaughtAngle = 0.2;
+
+    // Lost wheel: a big hit on a badly damaged car tears off the wheel nearest to it.
+    /// <summary>A single hit costing at least this much damage...</summary>
+    public const double WheelLossHit = 0.12;
+
+    /// <summary>...that leaves the car with at least this much damage tears off a wheel.</summary>
+    public const double WheelLossDamage = 0.5;
+
+    /// <summary>On three wheels: top speed (m/s, about 100 km/h), and share of the grip and braking left.</summary>
+    public const double WheelLossTopSpeed = 28;
+
+    /// <summary>Average speed (m/s) of a car limping round on three wheels, corners included: for the choice between limping and the tow truck.</summary>
+    public const double WheelLossLimpSpeed = 17;
+
+    public const double WheelLossGrip = 0.5;
+    public const double WheelLossBrake = 0.6;
+
+    /// <summary>On three wheels: the car pulls towards the missing corner (share of steering lock), and shakes by <see cref="WheelLossShake"/> on top.</summary>
+    public const double WheelLossPull = 0.16;
+
+    public const double WheelLossShake = 0.12;
+
+    /// <summary>Steering left with a front wheel missing; engine pull left with a rear one missing.</summary>
+    public const double WheelLossSteer = 0.6;
+
+    public const double WheelLossDrive = 0.6;
+
+    /// <summary>Extra drag (m/s²) of the car floor scraping along the ground.</summary>
+    public const double WheelLossDrag = 2;
+
+    /// <summary>A torn-off wheel lies around for this long (s) before the marshals clear it.</summary>
+    public const double LooseWheelTime = 40;
+
     /// <summary>Drivers are warned (double yellow) of a stranded car this far ahead (m).</summary>
     public const double StuckCarWarningDistance = 250;
 
@@ -276,6 +366,9 @@ public static class Physics
     /// (measured 0.69-0.82 depending on track and driver, plus a small margin).
     /// </summary>
     public const double FuelBurnEstimate = 0.85;
+
+    /// <summary>Safety margin on the measured average fuel use per lap when working out the fuel needed to finish.</summary>
+    public const double FuelMeasuredMargin = 0.03;
 
     // Gearbox / engine
     public const int GearCount = 6;
@@ -351,7 +444,38 @@ public sealed class Car
     /// <summary>Yaw rate from an impact (rad/s), on top of the steering.</summary>
     public double SpinRate { get; set; }
 
-    public bool Spinning => Math.Abs(SpinRate) > Physics.SpinControlRate;
+    public bool Spinning => LostControl || Math.Abs(SpinRate) > Physics.SpinControlRate;
+
+    /// <summary>A real spin: all four tyres sliding, the car swaps ends and goes where its momentum takes it.</summary>
+    public bool LostControl { get; private set; }
+
+    /// <summary>The wheel torn off in a crash (None: all four on). Refitted in the pits with the repairs.</summary>
+    public WheelPosition LostWheel { get; set; }
+
+    public bool HasLostWheel => LostWheel != WheelPosition.None;
+
+    /// <summary>Side of the missing wheel: -1 left, +1 right, 0 none.</summary>
+    public int LostWheelSide => LostWheel switch
+    {
+        WheelPosition.FrontLeft or WheelPosition.RearLeft => -1,
+        WheelPosition.FrontRight or WheelPosition.RearRight => 1,
+        _ => 0
+    };
+
+    private bool LostFrontWheel => LostWheel is WheelPosition.FrontLeft or WheelPosition.FrontRight;
+    private bool LostRearWheel => LostWheel is WheelPosition.RearLeft or WheelPosition.RearRight;
+
+    /// <summary>Braking left: all of it, or less on three wheels.</summary>
+    public double WheelBrakeFactor => HasLostWheel ? Physics.WheelLossBrake : 1;
+
+    private double _shakePhase;
+
+    /// <summary>All damage fixed, the missing wheel included.</summary>
+    public void Repair()
+    {
+        Damage = 0;
+        LostWheel = WheelPosition.None;
+    }
 
     /// <summary>Splits a world velocity into speed along the heading (never backwards) and the sliding rest.</summary>
     public void SetVelocity(Vec2 v)
@@ -369,10 +493,39 @@ public sealed class Car
         var v = Velocity + dv;
         SpinRate = Math.Clamp(SpinRate + Physics.SpinGain * Vec2.Cross(lever, dv) / Physics.CarInertia, -Physics.MaxSpinRate, Physics.MaxSpinRate);
         SetVelocity(v);
+        if (Math.Abs(SpinRate) >= Physics.LoseControlRate && v.Length >= Physics.LoseControlMinSpeed) LostControl = true;
+    }
+
+    /// <summary>
+    /// One step of a real spin. The momentum carries the car on while friction slows it (more when broadside); the tail
+    /// swings round to the front, so it turns fast broadside, slowly end-on, and may slide on backwards. The driver can
+    /// only counter-steer, which saves a small slide. It ends once the car is slow, or pointing where it is going.
+    /// </summary>
+    private void UpdateSpin(double dt)
+    {
+        var v = Velocity;
+        var speed = v.Length;
+        var slip = speed > 0.1 ? MathUtil.WrapAngle(Heading - v.Angle) : 0;
+        if (speed < Physics.SpinEndSpeed || Math.Abs(slip) < Physics.SpinCaughtAngle && Math.Abs(SpinRate) < 0.8)
+        {
+            LostControl = false;
+            return;
+        }
+
+        var bite = Math.Min(1, speed / 25);
+        var counter = Math.Cos(slip) > 0 ? SteerAngle * Physics.SpinCounterSteer : 0; // no use when going backwards
+        SpinRate += (Physics.SpinSwing * Math.Sin(slip) + counter) * bite * dt;
+        SpinRate = Math.Clamp(SpinRate * (1 - Physics.SpinDamping * dt), -Physics.MaxSpinRate, Physics.MaxSpinRate);
+        Heading = MathUtil.WrapAngle(Heading + SpinRate * dt);
+        var friction = (Physics.SpinFriction + Physics.SpinSideFriction * Math.Abs(Math.Sin(slip))) * (OffTrack ? Physics.OffTrackSlideFactor : 1);
+        SetVelocity(v * Math.Max(0, 1 - friction * dt / speed));
+        Sliding = true;
+        SlideAmount = speed * Math.Abs(Math.Sin(slip));
     }
 
     private void StopSliding()
     {
+        LostControl = false;
         Knock = Vec2.Zero;
         SpinRate = 0;
     }
@@ -463,7 +616,10 @@ public sealed class Car
     /// <summary>How long the car has been crawling against a wall.</summary>
     public double StuckTimer { get; set; }
 
-    /// <summary>Stuck in a wall: the car waits for the marshals (and the VSC is out).</summary>
+    /// <summary>How long the car has been stopped (slower than <see cref="Physics.VscStopSpeed"/>) on the track: the VSC trigger.</summary>
+    public double StoppedTimer { get; set; }
+
+    /// <summary>Stuck in a wall: the car waits for the marshals (the VSC comes out if it stays stopped).</summary>
     public bool Stranded { get; set; }
 
     public double StrandedAt { get; set; }
@@ -522,6 +678,16 @@ public sealed class Car
 
     /// <summary>Time in the box when the new tyres are on.</summary>
     public double TyresDoneAt => CrewDelay + (PitChangeTyres ? Physics.TyreChangeTime : 0);
+
+    // Fuel use per lap (for the "laps of fuel" estimate)
+    /// <summary>Fuel in the tank when the current lap started.</summary>
+    public double LapFuelStart { get; set; }
+
+    /// <summary>The current lap does not count for fuel use: VSC, red flag, contact, spin, grass, pit lane, out of fuel, or the start.</summary>
+    public bool LapFuelDirty { get; set; } = true;
+
+    /// <summary>Fuel used (tank fraction) on the last clean laps, newest last, at most <see cref="FuelLog.MaxLaps"/>. Seeded from disk for the player.</summary>
+    public List<double> FuelLapHistory { get; } = new();
 
     // Timing
     public int LapsCompleted { get; set; }
@@ -596,7 +762,7 @@ public sealed class Car
 
     public SpeedBreakdown Dbg { get; } = new();
 
-    public double MaxLateral(bool offTrack) => Physics.BaseGrip * Grip * (offTrack ? 0.55 : 1.0);
+    public double MaxLateral(bool offTrack) => Physics.BaseGrip * Grip * (offTrack ? 0.55 : 1.0) * (HasLostWheel ? Physics.WheelLossGrip : 1);
 
     public void Update(double dt, Track track, bool raceStarted)
     {
@@ -632,6 +798,7 @@ public sealed class Car
         var top = Physics.TopSpeed * (DrsOpen ? Physics.DrsSpeedFactor : 1) * tow * (1 - Physics.DamageTopSpeedLoss * Damage);
         if (Ai != null) top *= Ai.TopSpeedFactor;
         if (OffTrack) top *= 0.42;
+        if (HasLostWheel) top = Math.Min(top, Physics.WheelLossTopSpeed);
         if (Fuel <= 0 && Finished) top = 12; // dry on the cool-down lap: limps back
         if (InPitLane) top = Math.Min(top, Physics.PitSpeedLimit); // pit limiter
         else top = Math.Min(top, SpeedCap); // virtual safety car
@@ -639,6 +806,7 @@ public sealed class Car
         var accel = 0.0;
         var throttle = Math.Clamp(Throttle, 0, 1) * (Spinning ? 0.15 : 1); // spinning: the driver is a passenger
         var brake = Math.Clamp(Brake, 0, 1);
+        if (LostRearWheel) throttle *= Physics.WheelLossDrive;
         if (EngineStopped) throttle = 0; // out of fuel: the engine has stopped, the car only coasts
 
         // KERS: deploy while the engine is pulling, recharge under braking.
@@ -690,22 +858,31 @@ public sealed class Car
             accel -= dbg.OverTop;
         }
 
-        dbg.BrakeGrip = Math.Clamp(Grip, 0.55, 1.1) * (OffTrack ? 0.6 : 1);
+        dbg.BrakeGrip = Math.Clamp(Grip, 0.55, 1.1) * (OffTrack ? 0.6 : 1) * WheelBrakeFactor;
         dbg.Brake = Physics.BrakeDecel * brake * dbg.BrakeGrip;
-        dbg.Rolling = 0.25 + Speed * 0.004; // rolling resistance
+        dbg.Rolling = 0.25 + Speed * 0.004 + (HasLostWheel ? Physics.WheelLossDrag : 0); // rolling resistance
         dbg.OffTrackDrag = OffTrack ? Speed * 0.35 : 0;
         accel -= dbg.Brake + dbg.Rolling + dbg.OffTrackDrag;
 
         // Steering: the requested yaw rate is limited by tyre grip.
         var steer = Math.Clamp(Steer, -1, 1);
         SteerAngle = steer;
+        if (HasLostWheel && !InPitLane)
+        {
+            // Three wheels: the car pulls towards the missing corner and shakes, and steers badly without a front wheel.
+            if (LostFrontWheel) steer *= Physics.WheelLossSteer;
+            _shakePhase += Speed * dt * 0.6;
+            steer += (LostWheelSide * Physics.WheelLossPull + Math.Sin(_shakePhase) * Physics.WheelLossShake) * Math.Min(1, Speed / 15);
+            steer = Math.Clamp(steer, -1, 1);
+        }
         var yaw = steer * Physics.YawPerSteer(Speed) * (Spinning ? 0.25 : 1);
         var lat = Math.Abs(yaw * Speed);
         Sliding = false;
         SlideAmount = 0;
         dbg.SlideScrub = 0;
         dbg.MaxLat = maxLat;
-        if (lat > maxLat && Speed > 1)
+        if (LostControl) lat = 0;
+        else if (lat > maxLat && Speed > 1)
         {
             var excess = lat - maxLat;
             yaw *= maxLat / lat; // understeer: car goes wider than requested
@@ -719,9 +896,13 @@ public sealed class Car
 
         dbg.Lat = lat;
         dbg.Net = accel;
-        Speed = Math.Max(0, Speed + accel * dt);
-        Heading = MathUtil.WrapAngle(Heading + yaw * dt);
-        if (SpinRate != 0)
+        if (LostControl) UpdateSpin(dt);
+        else
+        {
+            Speed = Math.Max(0, Speed + accel * dt);
+            Heading = MathUtil.WrapAngle(Heading + yaw * dt);
+        }
+        if (SpinRate != 0 && !LostControl)
         {
             // The spin turns the car, not its momentum: what is no longer along the heading becomes sliding.
             var v = Velocity;
@@ -731,7 +912,7 @@ public sealed class Car
         }
 
         var knock = Knock.Length;
-        if (knock > 0)
+        if (knock > 0 && !LostControl)
         {
             var friction = Math.Min(Physics.MaxSlideFriction, Physics.KnockFriction + Physics.SlideFrictionGrowth * Math.Max(0, knock - Physics.BounceKnock))
                            * (OffTrack ? Physics.OffTrackSlideFactor : 1);
@@ -886,6 +1067,9 @@ public sealed class Car
         TowPenaltyTime = 0;
         LastCarContact = double.NegativeInfinity;
         StuckTimer = 0;
+        StoppedTimer = 0;
+        LostWheel = WheelPosition.None; // the mechanics fit a new wheel on the grid (the rest of the damage stays)
+        LapFuelDirty = true; // the restart lap from the grid does not count for fuel use
         GhostTimer = 0;
         LastWallContact = double.NegativeInfinity;
         SpeedCap = double.PositiveInfinity;

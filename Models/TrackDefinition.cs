@@ -36,10 +36,16 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     public bool HasLevelCrossing { get; init; }
 
     /// <summary>
-    /// Street circuit: barriers this far (m) beyond the asphalt edge on both sides. 0 = open run-off, no walls.
+    /// Street circuit: barriers this far (m) beyond the asphalt edge on both sides. 0 = open run-off, no walls (unless <see cref="OuterWall"/>).
     /// Hitting a wall stops the car and damages it.
     /// </summary>
     public double WallMargin { get; init; }
+
+    /// <summary>
+    /// Oval: a wall on the outside of the track only (the side away from the infield), <see cref="WallMargin"/> m
+    /// beyond the edge; 0 = right at the edge of the asphalt.
+    /// </summary>
+    public bool OuterWall { get; init; }
 
     /// <summary>Which side of the main straight the pit lane is placed (+1 / -1).</summary>
     public int PitSide { get; init; } = -1;
@@ -106,7 +112,7 @@ public static class TrackLibrary
         new()
         {
             Name = "Florida",
-            Description = "Traced from the real superspeedway tri-oval (scaled down): two huge sweeping turns, a long back straight and a kinked front stretch. Flat out almost everywhere - slipstream and DRS decide it.",
+            Description = "Traced from the real superspeedway tri-oval (scaled down): two huge sweeping turns, a long back straight and a kinked front stretch, with the outside wall right at the edge of the asphalt. Flat out almost everywhere - slipstream and DRS decide it.",
             ControlPoints = P(
                 (0, 0), (-272, 206), (-291, 232), (-298, 244), (-318, 281), (-328, 301), (-335, 322), (-354, 380), (-363, 410),
                 (-376, 457), (-390, 517), (-405, 576), (-420, 635), (-436, 695), (-444, 736), (-447, 761), (-450, 790), (-451, 819),
@@ -120,7 +126,7 @@ public static class TrackLibrary
                 (247, -135), (216, -125), (191, -114), (137, -85), (118, -74), (74, -46), (22, -14)),
             Width = 21,
             GrassColor = Color.FromRgb(74, 140, 64), SceneryColor = Color.FromRgb(44, 100, 50),
-            Scenery = SceneryKind.Trees, PitSide = -1
+            Scenery = SceneryKind.Trees, PitSide = -1, OuterWall = true, WallMargin = 0
         },
         new()
         {

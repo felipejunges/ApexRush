@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace ApexRush.Models;
 
@@ -178,7 +179,7 @@ public sealed class Track
         }
 
         FindBrakeBoards();
-        if (def.WallMargin > 0) BuildWalls(def.WallMargin);
+        if (def.WallMargin > 0 || def.OuterWall) BuildWalls(def.WallMargin, def.OuterWall);
         ComputeBounds();
         GenerateScenery();
     }
@@ -389,20 +390,28 @@ public sealed class Track
     public double WallAt(int i, int side) => side < 0 ? WallLeft[Wrap(i)] : WallRight[Wrap(i)];
 
     /// <summary>
-    /// Walls <paramref name="margin"/> metres beyond both edges. On the pit side the pit wall (between the track and the
+    /// Walls <paramref name="margin"/> metres beyond both edges (only the outer one with <paramref name="outerOnly"/>). On the pit side the pit wall (between the track and the
     /// pit lane) takes over, with openings where the pit road leaves and rejoins the track. No wall where it would
     /// stand on another part of the track (sections running side by side).
     /// </summary>
-    private void BuildWalls(double margin)
+    private void BuildWalls(double margin, bool outerOnly)
     {
         HasWalls = true;
         var left = WallLeft = new double[Count];
         var right = WallRight = new double[Count];
+        // Outside of the loop: the side whose normal points away from the centre on most of the lap.
+        var centre = new Vec2(Points.Average(p => p.X), Points.Average(p => p.Y));
+        var outer = Enumerable.Range(0, Count).Sum(i => Vec2.Dot(Points[i] - centre, Normals[i])) >= 0 ? 1 : -1;
         for (var i = 0; i < Count; i++)
         {
             var s = SignedS(i * Spacing);
             foreach (var side in new[] { -1, 1 })
             {
+                if (outerOnly && side != outer)
+                {
+                    (side < 0 ? left : right)[i] = double.NaN;
+                    continue;
+                }
                 var lat = side * (HalfWidth + margin);
                 if (side == PitSign && s > PitEntryS - 6 && s < PitExitS + 6)
                     lat = s > PitLaneStartS - 8 && s < PitLaneEndS + 8 ? side * PitWallOffset : double.NaN;

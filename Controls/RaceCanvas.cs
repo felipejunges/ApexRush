@@ -271,6 +271,7 @@ public sealed class RaceCanvas : Control
             DrawBrakeBoards(ctx, view);
             if (_showCornerHints) DrawCornerHintWorld(ctx);
             DrawSkidMarks(ctx);
+            DrawLooseWheels(ctx);
             // Cars under the bridge, then the bridge deck, then cars on it (figure-of-eight tracks).
             foreach (var upper in new[] { false, true })
             {
@@ -487,10 +488,23 @@ public sealed class RaceCanvas : Control
         }
     }
 
+    /// <summary>Wheels torn off in a crash, rolling away or lying around.</summary>
+    private void DrawLooseWheels(DrawingContext ctx)
+    {
+        foreach (var w in _race!.LooseWheels)
+            using (ctx.PushTransform(Matrix.CreateRotation(w.Angle) * Matrix.CreateTranslation(w.Position.X, w.Position.Y)))
+            {
+                ctx.FillRectangle(TyreBrush, new Rect(-0.5, -0.25, 1.0, 0.5), 0.1f);
+                ctx.FillRectangle(RimBrush, new Rect(-0.2, -0.12, 0.4, 0.24));
+            }
+    }
+
     private static Point P(Vec2 v) => new(v.X, v.Y);
 
     private static readonly IBrush ShadowBrush = new ImmutableSolidColorBrush(Color.FromArgb(70, 0, 0, 0));
     private static readonly IBrush TyreBrush = new ImmutableSolidColorBrush(Color.FromRgb(20, 20, 20));
+    private static readonly IBrush RimBrush = new ImmutableSolidColorBrush(Color.FromRgb(170, 170, 175));
+    private static readonly IBrush SparkBrush = new ImmutableSolidColorBrush(Color.FromRgb(255, 190, 60));
     private static readonly IBrush CockpitBrush = new ImmutableSolidColorBrush(Color.FromRgb(25, 25, 35));
     private static readonly IBrush HelmetBrush = new ImmutableSolidColorBrush(Color.FromRgb(250, 220, 40));
     private static readonly IBrush DrsFlapBrush = new ImmutableSolidColorBrush(Color.FromRgb(80, 210, 255));
@@ -543,14 +557,28 @@ public sealed class RaceCanvas : Control
             ctx.FillRectangle(ShadowBrush, new Rect(-2.2, -0.8, 4.8, 2.0), 0.6f);
 
 
-            // Wheels (front ones steer)
-            ctx.FillRectangle(TyreBrush, new Rect(-2.0, -1.15, 1.0, 0.45));
-            ctx.FillRectangle(TyreBrush, new Rect(-2.0, 0.7, 1.0, 0.45));
+            // Wheels (front ones steer); one may have been torn off
+            var lost = car.LostWheel;
+            if (lost != WheelPosition.RearLeft) ctx.FillRectangle(TyreBrush, new Rect(-2.0, -1.15, 1.0, 0.45));
+            if (lost != WheelPosition.RearRight) ctx.FillRectangle(TyreBrush, new Rect(-2.0, 0.7, 1.0, 0.45));
             var steer = car.SteerAngle * 0.4;
             foreach (var side in new[] { -0.925, 0.925 })
             {
+                if (lost == (side < 0 ? WheelPosition.FrontLeft : WheelPosition.FrontRight)) continue;
                 using (ctx.PushTransform(Matrix.CreateRotation(steer) * Matrix.CreateTranslation(1.35, side)))
                     ctx.FillRectangle(TyreBrush, new Rect(-0.45, -0.2, 0.9, 0.4));
+            }
+
+            // Three wheels: sparks fly where the floor scrapes along the ground
+            if (car.HasLostWheel && car.Speed > 3)
+            {
+                var x = lost is WheelPosition.FrontLeft or WheelPosition.FrontRight ? 1.3 : -1.5;
+                for (var i = 0; i < 5; i++)
+                {
+                    var f = (_race!.Time * 3 + i * 0.2) % 1;
+                    var r = 0.16 * (1 - f);
+                    ctx.DrawEllipse(SparkBrush, null, new Point(x - f * 4, car.LostWheelSide * (0.8 + f * Math.Sin(i * 2.4))), r, r);
+                }
             }
 
             // Body
@@ -830,7 +858,7 @@ public sealed class RaceCanvas : Control
             CornerWarning.Approaching => Hud.Yellow,
             _ => Hud.White
         };
-        Text(ctx, $"{p.Speed * 3.6:0}", 24, top + 6, 44, speedBrush, true);
+        Text(ctx, $"{(p.LostControl ? p.Velocity.Length : p.Speed) * 3.6:0}", 24, top + 6, 44, speedBrush, true);
         Text(ctx, "km/h", 130, top + 30, 14, Hud.Grey);
         if (p.Slipstream > 0.05)
             Text(ctx, $"TOW +{Physics.SlipstreamTop * p.Slipstream * 100:0.0}%", 130, top + 12, 11, Hud.Cyan, true);
@@ -877,9 +905,11 @@ public sealed class RaceCanvas : Control
         // Fuel
         y += 26;
         Text(ctx, "FUEL", 24, y, 12, Hud.Grey, true);
-        var lapsOfFuel = p.Fuel * Physics.FullTankRange / race.Track.Length / 0.8;
+        // Laps left: from the average of the last clean laps (white), or the nominal estimate until one is measured (grey).
+        var perLap = Race.FuelPerLap(p);
+        var lapsOfFuel = perLap is { } fpl ? p.Fuel / fpl : p.Fuel * Physics.FullTankRange / race.Track.Length / 0.8;
         DrawBar(ctx, 80, y + 3, 100, p.Fuel, p.Fuel < 0.15 ? Hud.Red : Hud.Yellow);
-        Text(ctx, $"{p.Fuel * 100:0}% (~{lapsOfFuel:0.0} laps)", 290, y, 11, p.Fuel <= 0 ? Hud.Red : Hud.White, false, TextAlign.Right);
+        Text(ctx, $"{p.Fuel * 100:0}% (~{lapsOfFuel:0.0} laps)", 290, y, 11, p.Fuel <= 0 ? Hud.Red : perLap != null ? Hud.White : Hud.Grey, false, TextAlign.Right);
 
         // Tyres
         y += 24;
@@ -896,7 +926,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, "DAMAGE", 24, y, 12, Hud.Grey, true);
         var dmgBrush = p.Damage >= 0.5 ? Hud.Red : p.Damage >= 0.2 ? Hud.Orange : p.Damage > 0 ? Hud.Yellow : Hud.Green;
         DrawBar(ctx, 80, y + 3, 100, p.Damage, dmgBrush);
-        Text(ctx, p.Damage < 0.005 ? "NONE" : $"{p.Damage * 100:0}% (-{p.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top)", 290, y, 11,
+        Text(ctx, p.HasLostWheel ? $"{p.Damage * 100:0}% - WHEEL LOST" : p.Damage < 0.005 ? "NONE" : $"{p.Damage * 100:0}% (-{p.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top)", 290, y, 11,
             p.Damage < 0.005 ? Hud.Grey : dmgBrush, true, TextAlign.Right);
 
         // Pit
@@ -1029,7 +1059,7 @@ public sealed class RaceCanvas : Control
         else if (p.Pit == PitPhase.TowPenalty)
             Text(ctx, $"ON THE TOW TRUCK - {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s to the box",
                 w / 2, h - 96, 20, Hud.Red, true, TextAlign.Center, Hud.Panel);
-        else if (race.State == RaceState.Running && !p.InPitLane && !p.Finished && p.Speed < Physics.TowRequestSpeed && p.Damage >= 0.5)
+        else if (race.State == RaceState.Running && !p.InPitLane && !p.Finished && p.Velocity.Length < Physics.TowRequestSpeed && p.Damage >= 0.5)
             Text(ctx, "Car too damaged? G = call the tow truck", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
 
         // DRS available: flashy banner while the player may open it
@@ -1054,6 +1084,7 @@ public sealed class RaceCanvas : Control
         {
             string? warn = null;
             if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow truck";
+            else if (p.HasLostWheel) warn = "WHEEL LOST - box, or stop and press G for the tow truck!";
             else if (p.Fuel < 0.06) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
@@ -1236,7 +1267,7 @@ public sealed class RaceCanvas : Control
             if (p.Damage > 0.005)
             {
                 Chip("FIX", valueX, ry, plan.Repair, Hud.Green);
-                Chip("LEAVE IT", valueX + 70, ry, !plan.Repair, Hud.Orange);
+                if (!p.HasLostWheel) Chip("LEAVE IT", valueX + 70, ry, !plan.Repair, Hud.Orange); // a missing wheel must be fitted
                 Text(ctx, $"Damage {p.Damage * 100:0}% (top speed -{p.Damage * Physics.DamageTopSpeedLoss * 100:0.#}%)  ·  fixing takes {p.Damage * Physics.FullRepairTime:0.0}s",
                     valueX, ry + 28, 12, Hud.Grey);
             }
