@@ -6,6 +6,18 @@ using System.Text.Json;
 
 namespace ApexRush.Models;
 
+/// <summary>Which lap the ghost drives (menu for practice / qualifying, V key while driving).</summary>
+public enum GhostSource
+{
+    /// <summary>The player's fastest recorded lap on this track, from any session.</summary>
+    AllTimes,
+
+    /// <summary>The player's fastest lap of this session only.</summary>
+    Session,
+
+    None
+}
+
 /// <summary>The path of one lap by the player, sampled <see cref="SampleRate"/> times a second from the start of the lap.</summary>
 public sealed class GhostLap
 {
@@ -106,16 +118,36 @@ public sealed class GhostRecorder
     private readonly List<(Vec2 P, double H, double D)> _samples = new();
     private double _lapStart = double.NaN;
     private int _hint;
+    private double _distance;
+    private GhostLap? _allTimes;
+    private GhostLap? _session;
+    private GhostSource _source;
 
     public GhostRecorder(Track track)
     {
         _track = track.Definition.Name;
         _trackLength = track.Length;
-        Ghost = GhostLaps.Get(_track, _trackLength);
+        _allTimes = GhostLaps.Get(_track, _trackLength);
     }
 
-    /// <summary>The fastest recorded lap on this track, or null.</summary>
-    public GhostLap? Ghost { get; private set; }
+    public GhostSource Source
+    {
+        get => _source;
+        set
+        {
+            _source = value;
+            _hint = 0; // another lap: search it from the start
+            UpdateDelta();
+        }
+    }
+
+    /// <summary>The lap the ghost drives; null when it is off or there is no such lap yet.</summary>
+    public GhostLap? Ghost => _source switch
+    {
+        GhostSource.AllTimes => _allTimes,
+        GhostSource.Session => _session,
+        _ => null
+    };
 
     /// <summary>A timed lap is under way: the ghost runs alongside.</summary>
     public bool Running { get; private set; }
@@ -146,18 +178,24 @@ public sealed class GhostRecorder
         }
 
         LapTime = time - _lapStart;
-        var distance = player.Progress - player.LapsCompleted * _trackLength;
-        while (_samples.Count <= LapTime * GhostLap.SampleRate) _samples.Add((player.Position, player.Heading, distance));
-        Delta = Ghost != null ? LapTime - Ghost.TimeAtDistance(distance, ref _hint) : double.NaN;
+        _distance = player.Progress - player.LapsCompleted * _trackLength;
+        while (_samples.Count <= LapTime * GhostLap.SampleRate) _samples.Add((player.Position, player.Heading, _distance));
+        UpdateDelta();
     }
 
-    /// <summary>The player completed a timed lap: if it is the fastest recorded one, it becomes the ghost.</summary>
+    private void UpdateDelta() =>
+        Delta = Running && Ghost is { } ghost ? LapTime - ghost.TimeAtDistance(_distance, ref _hint) : double.NaN;
+
+    /// <summary>
+    /// The player completed a timed lap: the fastest of the session is kept as the session ghost, and saved if it is
+    /// also the fastest recorded one. Whichever ghost is being shown.
+    /// </summary>
     public void LapDone(double lapTime)
     {
-        if (!GhostLaps.Enabled || Ghost != null && lapTime >= Ghost.Time) return;
+        if (!GhostLaps.Enabled || _session != null && lapTime >= _session.Time) return;
         // The whole lap must have been recorded.
         if (_samples.Count < 2 || Math.Abs(_samples.Count / (double)GhostLap.SampleRate - lapTime) > 0.5) return;
-        Ghost = new GhostLap
+        _session = new GhostLap
         {
             TrackLength = _trackLength,
             Time = lapTime,
@@ -167,6 +205,8 @@ public sealed class GhostRecorder
             Heading = _samples.Select(s => MathF.Round((float)s.H, 3)).ToArray(),
             Distance = _samples.Select(s => MathF.Round((float)s.D, 2)).ToArray()
         };
-        GhostLaps.Save(_track, Ghost);
+        if (_allTimes != null && lapTime >= _allTimes.Time) return;
+        _allTimes = _session;
+        GhostLaps.Save(_track, _allTimes);
     }
 }

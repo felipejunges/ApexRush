@@ -74,6 +74,9 @@ public sealed record RaceSettings
 
     /// <summary>Show the corner braking guide (braking zone on the track, target speed badge). H toggles it in the race.</summary>
     public bool BrakingGuide { get; init; } = true;
+
+    /// <summary>The ghost in practice / qualifying. A race starts without one. V changes it while driving.</summary>
+    public GhostSource Ghost { get; init; } = GhostSource.AllTimes;
 }
 
 public readonly record struct RaceMessage(string Text, Color Color, double Until);
@@ -170,7 +173,7 @@ public sealed class Race
         }
 
         Standings = Cars.ToList();
-        Ghost = new GhostRecorder(Track);
+        Ghost = new GhostRecorder(Track) { Source = IsOpenSession ? settings.Ghost : GhostSource.None };
         Radio = new TeamRadio(this);
         Player.FuelLapHistory.AddRange(FuelLog.Get(Track.Definition.Name, Track.Length));
     }
@@ -377,7 +380,7 @@ public sealed class Race
 
     public RaceSettings Settings { get; }
 
-    /// <summary>The player's lap being recorded, and the ghost of the fastest one.</summary>
+    /// <summary>The player's lap being recorded, and the ghost it is compared with.</summary>
     public GhostRecorder Ghost { get; }
 
     /// <summary>The player's race engineer.</summary>

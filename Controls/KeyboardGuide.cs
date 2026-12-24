@@ -64,7 +64,7 @@ public static class KeyboardGuide
             ["Dot"] = new(Group.Pits, "More fuel", "Next stop: 5% more fuel", "Fuel +"),
             ["G"] = new(Group.Pits, "Tow truck", "Car stopped (stuck, too damaged or out of fuel): call the tow truck. It takes the car to your pit box - slowly, 1.5x the time to drive there - and the crew services it", "Tow"),
             ["H"] = new(Group.View, "Hints", "Show / hide the corner braking hints"),
-            ["V"] = new(Group.View, "Ghost", "Show / hide the ghost of your fastest recorded lap on this track, and the gap to it (on by default in practice / qualifying)"),
+            ["V"] = new(Group.View, "Ghost", "Ghost car and the gap to it: your fastest lap of all times on this track, your fastest of this session, or none (the menu sets it for practice / qualifying)"),
             ["B"] = new(Group.View, "Team radio", "How much your engineer talks: only necessary, normal, everything, off. The voice itself is switched in the menu", "Radio"),
             ["Plus"] = new(Group.View, "More radio", "The engineer talks more: off, only necessary, normal, everything (also numpad +)", "Radio +"),
             ["Minus"] = new(Group.View, "Less radio", "The engineer talks less (also numpad -)", "Radio -"),

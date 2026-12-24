@@ -68,7 +68,7 @@ public partial class MenuViewModel : ViewModelBase
     private TrackDefinition _selectedTrack;
 
     // Session
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsPractice), nameof(StartButtonText))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsPractice), nameof(StartButtonText), nameof(HasGhostOption))]
     private bool _isRaceSession = true;
 
     public bool IsPractice
@@ -88,8 +88,15 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] private bool _isStartLast;
     [ObservableProperty] private bool _isStartRandom;
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(StartButtonText))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(StartButtonText), nameof(HasGhostOption))]
     private bool _isStartQualify;
+
+    // Ghost in practice / qualifying (V changes it while driving)
+    [ObservableProperty] private bool _isGhostAllTimes = true;
+    [ObservableProperty] private bool _isGhostSession;
+    [ObservableProperty] private bool _isGhostNone;
+
+    public bool HasGhostOption => !IsRaceSession || IsStartQualify;
 
     public string QualifyingInfo
     {
@@ -198,7 +205,8 @@ public partial class MenuViewModel : ViewModelBase
             StartFuel = StartFuel / 100.0,
             ManualGearbox = IsManual,
             Vsc = IsVscNone ? VscSensitivity.None : IsVscLess ? VscSensitivity.Less : VscSensitivity.Normal,
-            BrakingGuide = BrakingGuide
+            BrakingGuide = BrakingGuide,
+            Ghost = IsGhostNone ? GhostSource.None : IsGhostSession ? GhostSource.Session : GhostSource.AllTimes
         });
     }
 }

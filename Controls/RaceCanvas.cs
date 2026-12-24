@@ -26,7 +26,6 @@ public sealed class RaceCanvas : Control
     private readonly HashSet<Key> _keys = new();
     private bool _showCornerHints = true;
     private bool _debug;
-    private bool _showGhost;
     private Audio.CarAudio? _audio;
     private bool _showGuide;
     private bool _pausedBeforeGuide;
@@ -58,7 +57,6 @@ public sealed class RaceCanvas : Control
             _visual = value != null ? new TrackVisual(value.Track) : null;
             _slowHud = null;
             if (value != null) _showCornerHints = value.Settings.BrakingGuide;
-            if (value != null) _showGhost = value.IsOpenSession; // V shows it in the race too
             if (value != null) _camera = value.Player.Position;
             InvalidateVisual();
         }
@@ -206,9 +204,12 @@ public sealed class RaceCanvas : Control
                 _showCornerHints = !_showCornerHints;
                 break;
             case Key.V when !repeat:
-                _showGhost = !_showGhost;
-                _race.Message(!_showGhost ? "Ghost off (V)" : _race.Ghost.Ghost is { } g ? $"Ghost on: your {MathUtil.FormatTime(g.Time)} lap (V)" : "Ghost on: complete a lap to record one (V)",
-                    Color.FromRgb(160, 220, 255), 2);
+                var rec = _race.Ghost;
+                rec.Source = (GhostSource)(((int)rec.Source + 1) % 3);
+                var ghostName = rec.Source == GhostSource.AllTimes ? "all times" : "this session";
+                _race.Message(rec.Source == GhostSource.None ? "Ghost: none (V)"
+                    : rec.Ghost is { } g ? $"Ghost: best of {ghostName}, {MathUtil.FormatTime(g.Time)} (V)"
+                    : $"Ghost: best of {ghostName}, no lap yet (V)", Color.FromRgb(160, 220, 255), 2);
                 break;
             case Key.B when !repeat:
                 SetRadio(((int)RadioSettings.Level + 1) % 4);
@@ -634,11 +635,11 @@ public sealed class RaceCanvas : Control
 
     private static readonly IBrush GhostBrush = new ImmutableSolidColorBrush(Color.FromRgb(170, 225, 255));
 
-    /// <summary>The player's fastest recorded lap, as a see-through car (on the level it was on at a bridge).</summary>
+    /// <summary>The player's fastest lap (all times or this session), as a see-through car (on the level it was on at a bridge).</summary>
     private void DrawGhost(DrawingContext ctx, bool upper)
     {
         var rec = _race!.Ghost;
-        if (!_showGhost || !rec.Running || rec.Ghost is not { } ghost || rec.LapTime > ghost.Time) return;
+        if (!rec.Running || rec.Ghost is not { } ghost || rec.LapTime > ghost.Time) return;
         var (pos, heading, distance) = ghost.At(rec.LapTime);
         if (_race.Track.OnBridge(distance) != upper) return;
         using var opacity = ctx.PushOpacity(0.45);
@@ -660,9 +661,9 @@ public sealed class RaceCanvas : Control
     private void DrawGhostDelta(DrawingContext ctx)
     {
         var rec = _race!.Ghost;
-        if (!_showGhost || rec.Ghost is not { } ghost) return;
+        if (rec.Ghost is not { } ghost) return;
         ctx.FillRectangle(Hud.Panel, new Rect(12, 190, 250, 30), 8);
-        Text(ctx, $"GHOST {MathUtil.FormatTime(ghost.Time)}", 24, 197, 12, GhostBrush, true);
+        Text(ctx, $"{(rec.Source == GhostSource.Session ? "SESSION GHOST" : "GHOST")} {MathUtil.FormatTime(ghost.Time)}", 24, 197, 12, GhostBrush, true);
         if (!rec.Running || double.IsNaN(rec.Delta)) return;
         Text(ctx, rec.Delta.ToString("+0.00;-0.00;0.00"), 250, 194, 16, rec.Delta <= 0 ? Hud.Green : Hud.Red, true, TextAlign.Right);
     }

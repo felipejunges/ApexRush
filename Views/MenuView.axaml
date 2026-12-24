@@ -129,6 +129,17 @@
                                            IsVisible="{Binding IsTimeMode}" Margin="0,8,0,0"/>
                             </StackPanel>
 
+                            <StackPanel IsVisible="{Binding HasGhostOption}">
+                            <TextBlock Classes="h2" Text="GHOST (PRACTICE / QUALIFYING)"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="ghost" Content="All times" IsChecked="{Binding IsGhostAllTimes}"/>
+                                <RadioButton GroupName="ghost" Content="Session" IsChecked="{Binding IsGhostSession}"/>
+                                <RadioButton GroupName="ghost" Content="None" IsChecked="{Binding IsGhostNone}"/>
+                            </StackPanel>
+                            <TextBlock Text="Races your fastest lap on this track: of all times, or of this session only. V changes it while driving."
+                                       Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                            </StackPanel>
+
                             <TextBlock Classes="h2" Text="VIRTUAL SAFETY CAR"/>
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton GroupName="vsc" Content="Normal" IsChecked="{Binding IsVscNormal}"/>

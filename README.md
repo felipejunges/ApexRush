@@ -19,7 +19,7 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 - **Slipstream:** following closely gives you a tow on the straights.
 - **Blue flags:** backmarkers let the leaders through (not under the Virtual Safety Car).
 - **Damage:** contact with cars and walls costs top speed and acceleration until it is repaired in the pits.
-- **Ghost car:** race a see-through copy of your fastest recorded lap, with the live gap to it.
+- **Ghost car:** race a see-through copy of your fastest lap, with the live gap to it: the best of all times or of this session only. The menu sets it for practice and qualifying.
 - **Rivalries:** drivers remember who hit them, and attack and defend harder against that car.
 - **Team radio:** your engineer talks to you about the best moment to refuel, gaps, cars nearby, fuel use, tyres and angry rivals. Choose how much: only necessary, normal or everything. The voice is made offline with Flite or eSpeak NG when one of them is installed (on Debian / Ubuntu: `libflite1` or `libespeak-ng1`); otherwise the radio is text only.
 - **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order, and the green flag follows. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The menu sets how easily it comes out: normal, less or none.
@@ -44,7 +44,7 @@ Map data © OpenStreetMap contributors, under the ODbL.
 | T | Tyres for the next stop: hard, soft or none |
 | < / > | Less / more fuel at the next stop (automatic until you change it) |
 | H | Corner hints on / off |
-| V | Ghost of your fastest recorded lap on / off |
+| V | Ghost: best lap of all times, best of this session, or none |
 | B | Team radio: only necessary, normal, everything, off |
 | + / - | The engineer talks more / less |
 | Page Up / Page Down | Zoom |
