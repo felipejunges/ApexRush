@@ -1,5 +1,5 @@
 using System;
-using System.Globalization;
+using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
@@ -11,8 +11,15 @@ namespace ApexRush.Controls;
 public sealed class TrackVisual
 {
     private readonly Track _track;
-    private readonly Geometry _kerbRed;
-    private readonly Geometry _kerbWhite;
+    // Cut into pieces, so that only those in view are drawn.
+    private const int PieceLength = 40; // track samples
+    private readonly List<Piece> _road = new();
+    private readonly List<Piece> _kerbRed = new();
+    private readonly List<Piece> _kerbWhite = new();
+    private readonly List<Piece> _walls = new();
+    private readonly List<Piece> _wallShadows = new();
+    private Geometry? _playerBox;
+    private int _playerBoxIndex = -1;
     private readonly Geometry _checkerBlack;
     private readonly Geometry _checkerWhite;
     private readonly Geometry _pitLane;
@@ -20,12 +27,12 @@ public sealed class TrackVisual
     private readonly Geometry _pitBoxes;
     private readonly Geometry _pitWall;
     private readonly Geometry _pitEntryLine;
-    private readonly Geometry? _walls;
     private readonly IPen _wallPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(196, 198, 204)), 1.0, lineCap: PenLineCap.Flat);
     private readonly IPen _wallShadowPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(90, 0, 0, 0)), 1.6, lineCap: PenLineCap.Flat);
     private readonly IPen _pitWallPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(200, 200, 205)), 1.2);
     private readonly IPen _pitEntryPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.6);
     private readonly IPen _playerBoxPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.5);
+    private readonly IBrush _kerbRedBrush = new ImmutableSolidColorBrush(Color.FromRgb(210, 30, 30));
     private readonly IBrush _chevronBrush = new ImmutableSolidColorBrush(Color.FromRgb(70, 230, 110));
 
     private readonly IPen _vergePen;
@@ -68,28 +75,45 @@ public sealed class TrackVisual
         CentreLine = Polyline(i => track.Points[i], track.Count, true);
         DrsLine = Polyline(i => track.PointAt(track.DrsZoneStart + i * 4), (int)(track.DrsZoneLength / 4), false);
 
-        // Kerbs on both edges wherever the track bends.
-        _kerbRed = new StreamGeometry();
-        _kerbWhite = new StreamGeometry();
-        using (var red = ((StreamGeometry)_kerbRed).Open())
-        using (var white = ((StreamGeometry)_kerbWhite).Open())
+        // The road, each piece overlapping the next so that no seam shows.
+        var reach = w / 2 + Math.Max(4.5, Physics.RunOffWidth) + 1; // half the widest pen
+        for (var from = 0; from < track.Count; from += PieceLength)
         {
-            const int seg = 2; // samples per stripe (4 m)
-            for (var i = 0; i < track.Count; i += seg)
+            var first = from;
+            AddPiece(_road, Polyline(i => track.Points[(first + i) % track.Count], Math.Min(PieceLength, track.Count - from) + 2, false), reach);
+        }
+
+        // Kerbs on both edges wherever the track bends.
+        const int seg = 2; // samples per stripe (4 m)
+        for (var from = 0; from < track.Count; from += PieceLength)
+        {
+            var redGeo = new StreamGeometry();
+            var whiteGeo = new StreamGeometry();
+            var any = false;
+            using (var red = redGeo.Open())
+            using (var white = whiteGeo.Open())
             {
-                if (Math.Abs(track.Curvature[i]) < 1.0 / 220) continue;
-                var target = (i / seg) % 2 == 0 ? red : white;
-                foreach (var side in new[] { -1.0, 1.0 })
+                for (var i = from; i < Math.Min(from + PieceLength, track.Count); i += seg)
                 {
-                    var hw = track.HalfWidth;
-                    var a = track.Points[i] + track.Normals[i] * (side * (hw - 0.6));
-                    var b = track.Points[i] + track.Normals[i] * (side * (hw + 0.6));
-                    var j = (i + seg) % track.Count;
-                    var c = track.Points[j] + track.Normals[j] * (side * (hw + 0.6));
-                    var d = track.Points[j] + track.Normals[j] * (side * (hw - 0.6));
-                    Quad(target, a, b, c, d);
+                    if (Math.Abs(track.Curvature[i]) < 1.0 / 220) continue;
+                    any = true;
+                    var target = (i / seg) % 2 == 0 ? red : white;
+                    foreach (var side in new[] { -1.0, 1.0 })
+                    {
+                        var hw = track.HalfWidth;
+                        var a = track.Points[i] + track.Normals[i] * (side * (hw - 0.6));
+                        var b = track.Points[i] + track.Normals[i] * (side * (hw + 0.6));
+                        var j = (i + seg) % track.Count;
+                        var c = track.Points[j] + track.Normals[j] * (side * (hw + 0.6));
+                        var d = track.Points[j] + track.Normals[j] * (side * (hw - 0.6));
+                        Quad(target, a, b, c, d);
+                    }
                 }
             }
+
+            if (!any) continue;
+            AddPiece(_kerbRed, redGeo, 1);
+            AddPiece(_kerbWhite, whiteGeo, 1);
         }
 
         // Start/finish chequered line.
@@ -113,7 +137,7 @@ public sealed class TrackVisual
         // Pit road: branches off the track edge at the entry, runs beside the straight, merges at the exit.
         var sign = track.PitSign;
         var off = track.PitOffset;
-        var pts = new System.Collections.Generic.List<Vec2>();
+        var pts = new List<Vec2>();
         for (var s = track.PitEntryS; s <= track.PitExitS; s += 2) pts.Add(track.PointAt(s, track.PitRoadLateral(s, off)));
         _pitLane = Polyline(i => pts[i], pts.Count, false);
 
@@ -144,47 +168,33 @@ public sealed class TrackVisual
                 Line(g, track.PointAt(s, sign * (track.HalfWidth + 0.2)), track.PointAt(s + 2, sign * (track.HalfWidth + 0.2)));
         }
 
-        // Barriers of a street circuit: 1 m thick, their face at the wall offset. A new piece wherever the wall
-        // has a gap or steps (pit wall).
+        // Barriers of a street circuit: 1 m thick, their face at the wall offset. A new run wherever the wall has a gap.
         if (track.HasWalls)
         {
-            var geo = new StreamGeometry();
-            using (var g = geo.Open())
+            foreach (var side in new[] { -1, 1 })
             {
-                foreach (var side in new[] { -1, 1 })
+                var run = new List<Vec2>();
+                var start = 0;
+                while (start < track.Count && !double.IsNaN(track.WallAt(start, side))) start++; // begin in a gap
+                if (start == track.Count) start = 0;
+                for (var k = 0; k <= track.Count; k++)
                 {
-                    var open = false;
-                    var start = 0;
-                    while (start < track.Count && !double.IsNaN(track.WallAt(start, side))) start++; // begin in a gap
-                    if (start == track.Count) start = 0;
-                    for (var k = 0; k <= track.Count; k++)
+                    var i = (start + k) % track.Count;
+                    var lat = track.WallAt(i, side);
+                    var prev = track.WallAt(i - 1, side);
+                    var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3;
+                    if (run.Count > 0 && (double.IsNaN(lat) || step))
                     {
-                        var i = (start + k) % track.Count;
-                        var lat = track.WallAt(i, side);
-                        var prev = track.WallAt(i - 1, side);
-                        var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3;
-                        if (open && (double.IsNaN(lat) || step))
-                        {
-                            if (step) g.LineTo(P(track.Points[i] + track.Normals[i] * (prev + side * 0.5)));
-                            g.EndFigure(false);
-                            open = false;
-                        }
-
-                        if (double.IsNaN(lat)) continue;
-                        var pt = P(track.Points[i] + track.Normals[i] * (lat + side * 0.5));
-                        if (!open)
-                        {
-                            g.BeginFigure(pt, false);
-                            open = true;
-                        }
-                        else g.LineTo(pt);
+                        if (step) run.Add(track.Points[i] + track.Normals[i] * (prev + side * 0.5));
+                        AddWall(run);
+                        run.Clear();
                     }
 
-                    if (open) g.EndFigure(false);
+                    if (!double.IsNaN(lat)) run.Add(track.Points[i] + track.Normals[i] * (lat + side * 0.5));
                 }
-            }
 
-            _walls = geo;
+                AddWall(run);
+            }
         }
 
         _gridMarks = new StreamGeometry();
@@ -196,6 +206,33 @@ public sealed class TrackVisual
                 var lat = (k % 2 == 0 ? -1 : 1) * Math.Min(3.5, track.HalfWidth - 2.5);
                 Line(g, track.PointAt(s, lat - 1.6), track.PointAt(s, lat + 1.6));
             }
+        }
+    }
+
+    /// <summary>Part of the track that is only drawn when its bounds (pen width included) are in view.</summary>
+    private readonly record struct Piece(Geometry Geometry, Rect Bounds);
+
+    private static void AddPiece(List<Piece> pieces, Geometry geometry, double reach) =>
+        pieces.Add(new Piece(geometry, geometry.Bounds.Inflate(reach)));
+
+    private static void DrawPieces(DrawingContext ctx, Rect view, List<Piece> pieces, IBrush? brush, IPen? pen)
+    {
+        foreach (var piece in pieces)
+            if (piece.Bounds.Intersects(view)) ctx.DrawGeometry(brush, pen, piece.Geometry);
+    }
+
+    /// <summary>
+    /// Cuts one run of wall into pieces. The wall pieces overlap by a sample so that no seam shows; the shadows are
+    /// see-through and only touch, because an overlap would be darker.
+    /// </summary>
+    private void AddWall(List<Vec2> run)
+    {
+        for (var from = 0; from < run.Count - 1; from += PieceLength)
+        {
+            var first = from;
+            var last = Math.Min(from + PieceLength, run.Count - 1);
+            AddPiece(_wallShadows, Polyline(i => run[first + i], last - first + 1, false), 3);
+            AddPiece(_walls, Polyline(i => run[first + i], Math.Min(last + 1, run.Count - 1) - first + 1, false), 2);
         }
     }
 
@@ -230,81 +267,82 @@ public sealed class TrackVisual
         return geo;
     }
 
-    public void DrawTrack(DrawingContext ctx, int playerBox)
+    public void DrawTrack(DrawingContext ctx, Rect view, int playerBox)
     {
         var tr = _track;
-        ctx.DrawGeometry(null, _vergePen, CentreLine);
-        ctx.DrawGeometry(null, _runOffPen, CentreLine); // under the pit road, so its junctions stay clean
+        DrawPieces(ctx, view, _road, null, _vergePen);
+        DrawPieces(ctx, view, _road, null, _runOffPen); // under the pit road, so its junctions stay clean
         ctx.DrawGeometry(null, _pitEdgePen, _pitLane);
         ctx.DrawGeometry(null, _pitLanePen, _pitLane);
         ctx.DrawGeometry(null, _markPen, _pitBoxes);
         ctx.DrawGeometry(null, _pitWallPen, _pitWall);
 
         // The player's own pit box.
-        var bs = tr.PitBoxS(playerBox);
-        var hb = Track.PitBoxSpacing / 2 - 0.4;
-        var box = new StreamGeometry();
-        using (var g = box.Open())
+        if (_playerBox == null || _playerBoxIndex != playerBox)
         {
-            var o = tr.PitOffset + tr.PitSign * 0.3;
-            var o2 = tr.PitOffset + tr.PitSign * 3.7;
-            Quad(g, tr.PointAt(bs - hb, o), tr.PointAt(bs - hb, o2), tr.PointAt(bs + hb, o2), tr.PointAt(bs + hb, o));
+            var bs = tr.PitBoxS(playerBox);
+            var hb = Track.PitBoxSpacing / 2 - 0.4;
+            var box = new StreamGeometry();
+            using (var g = box.Open())
+            {
+                var o = tr.PitOffset + tr.PitSign * 0.3;
+                var o2 = tr.PitOffset + tr.PitSign * 3.7;
+                Quad(g, tr.PointAt(bs - hb, o), tr.PointAt(bs - hb, o2), tr.PointAt(bs + hb, o2), tr.PointAt(bs + hb, o));
+            }
+
+            _playerBox = box;
+            _playerBoxIndex = playerBox;
         }
 
-        ctx.DrawGeometry(null, _playerBoxPen, box);
-        ctx.DrawGeometry(null, _edgePen, CentreLine);
-        ctx.DrawGeometry(null, _asphaltPen, CentreLine);
-        ctx.DrawGeometry(Brushes.White, null, _kerbWhite);
-        ctx.DrawGeometry(new ImmutableSolidColorBrush(Color.FromRgb(210, 30, 30)), null, _kerbRed);
+        ctx.DrawGeometry(null, _playerBoxPen, _playerBox);
+        DrawPieces(ctx, view, _road, null, _edgePen);
+        DrawPieces(ctx, view, _road, null, _asphaltPen);
+        DrawPieces(ctx, view, _kerbWhite, Brushes.White, null);
+        DrawPieces(ctx, view, _kerbRed, _kerbRedBrush, null);
         ctx.DrawGeometry(Brushes.White, null, _checkerWhite);
         ctx.DrawGeometry(Brushes.Black, null, _checkerBlack);
         ctx.DrawGeometry(null, _markPen, _gridMarks);
         ctx.DrawGeometry(null, _pitEntryPen, _pitEntryLine);
-        if (_walls != null)
+        if (_walls.Count > 0)
         {
-            using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) ctx.DrawGeometry(null, _wallShadowPen, _walls);
-            ctx.DrawGeometry(null, _wallPen, _walls);
+            using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) DrawPieces(ctx, view, _wallShadows, null, _wallShadowPen);
+            DrawPieces(ctx, view, _walls, null, _wallPen);
         }
 
         DrawJunction(ctx);
-        PaintLabel(ctx, "PIT IN", tr.PitEntryS + 18, tr.PitRoadLateral(tr.PitEntryS + 18, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 220, 60));
-        PaintLabel(ctx, "PIT OUT", tr.PitExitS - 22, tr.PitRoadLateral(tr.PitExitS - 22, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 255, 255));
+        PaintLabel(ctx, view, "PIT IN", tr.PitEntryS + 18, tr.PitRoadLateral(tr.PitEntryS + 18, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 220, 60));
+        PaintLabel(ctx, view, "PIT OUT", tr.PitExitS - 22, tr.PitRoadLateral(tr.PitExitS - 22, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 255, 255));
 
         // DRS: dashed detection line before the zone, then zone start/end lines, dashed edges and painted labels.
         var t = _track;
         var det = t.DrsDetectionS;
         for (var l = -t.HalfWidth; l < t.HalfWidth; l += 2)
             ctx.DrawLine(_drsPen, P(t.PointAt(det, l)), P(t.PointAt(det, Math.Min(l + 1, t.HalfWidth))));
-        PaintLabel(ctx, "DRS DETECTION", det - 16, 0, 2.6, Color.FromArgb(170, 255, 255, 255));
+        PaintLabel(ctx, view, "DRS DETECTION", det - 16, 0, 2.6, Color.FromArgb(170, 255, 255, 255));
         foreach (var s in new[] { t.DrsZoneStart, t.DrsZoneStart + t.DrsZoneLength })
             ctx.DrawLine(_drsPen, P(t.PointAt(s, -t.HalfWidth)), P(t.PointAt(s, t.HalfWidth)));
         foreach (var side in new[] { -1.0, 1.0 })
         {
             var lat = side * (t.HalfWidth - 1.2);
             for (var s = 0.0; s < t.DrsZoneLength; s += 12)
-                ctx.DrawLine(_drsEdgePen, P(t.PointAt(t.DrsZoneStart + s, lat)), P(t.PointAt(t.DrsZoneStart + s + 6, lat)));
+            {
+                var a = P(t.PointAt(t.DrsZoneStart + s, lat));
+                if (view.Contains(a)) ctx.DrawLine(_drsEdgePen, a, P(t.PointAt(t.DrsZoneStart + s + 6, lat)));
+            }
         }
 
-        var labelS = t.DrsZoneStart + 14;
-        var lp = t.PointAt(labelS);
-        var ang = t.TangentAt(labelS).Angle;
-        using (ctx.PushTransform(Matrix.CreateRotation(ang + Math.PI / 2) * Matrix.CreateTranslation(lp.X, lp.Y)))
-        {
-            var ft = new FormattedText("DRS", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold), 5, new ImmutableSolidColorBrush(Color.FromArgb(150, 80, 210, 255)));
-            ctx.DrawText(ft, new Point(-ft.Width / 2, -ft.Height / 2));
-        }
+        PaintLabel(ctx, view, "DRS", t.DrsZoneStart + 14, 0, 5, Color.FromArgb(150, 80, 210, 255), Math.PI / 2);
     }
 
-    private void PaintLabel(DrawingContext ctx, string text, double s, double lateral, double size, Color color)
+    private void PaintLabel(DrawingContext ctx, Rect view, string text, double s, double lateral, double size, Color color, double turn = 0)
     {
         var p = _track.PointAt(s, lateral);
-        var ang = _track.TangentAt(s).Angle;
+        if (!view.Contains(P(p))) return; // the view has a 20 m margin, more than half a label
+        var ang = _track.TangentAt(s).Angle + turn;
         using (ctx.PushTransform(Matrix.CreateRotation(ang) * Matrix.CreateTranslation(p.X, p.Y)))
         {
-            var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface(FontFamily.Default, FontStyle.Normal, FontWeight.Bold), size, new ImmutableSolidColorBrush(color));
-            ctx.DrawText(ft, new Point(-ft.Width / 2, -ft.Height / 2));
+            var ft = TextCache.Get(text, size, new ImmutableSolidColorBrush(color), true);
+            ft.Draw(ctx, new Point(-ft.Width / 2, -ft.Height / 2));
         }
     }
 

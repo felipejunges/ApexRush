@@ -56,6 +56,7 @@ public sealed class RaceCanvas : Control
         {
             _race = value;
             _visual = value != null ? new TrackVisual(value.Track) : null;
+            _slowHud = null;
             if (value != null) _showCornerHints = value.Settings.BrakingGuide;
             if (value != null) _showGhost = value.IsOpenSession; // V shows it in the race too
             if (value != null) _camera = value.Player.Position;
@@ -95,6 +96,7 @@ public sealed class RaceCanvas : Control
         if (!_loopRunning) return;
         var dt = _lastFrame is { } last ? (time - last).TotalSeconds : 0;
         _lastFrame = time;
+        _hudAge += dt;
         if (_race != null)
         {
             // With the manual gearbox A shifts up, so A/D no longer steer (arrows only).
@@ -288,12 +290,12 @@ public sealed class RaceCanvas : Control
         using (ctx.PushTransform(world))
         {
             DrawGrassGrid(ctx, view);
-            _visual.DrawTrack(ctx, _race.PlayerPitBox);
+            _visual.DrawTrack(ctx, view, _race.PlayerPitBox);
             if (_race.Player.PitRequested && !_race.Player.InPitLane && _race.Track.DistanceToPitEntry(_race.Player.TrackS) < 450)
                 _visual.DrawPitEntryHint(ctx, _race.Time);
             DrawBrakeBoards(ctx, view);
             if (_showCornerHints) DrawCornerHintWorld(ctx);
-            DrawSkidMarks(ctx);
+            DrawSkidMarks(ctx, view);
             DrawLooseWheels(ctx);
             // Cars under the bridge, then the bridge deck, then cars on it (figure-of-eight tracks).
             foreach (var upper in new[] { false, true })
@@ -499,12 +501,13 @@ public sealed class RaceCanvas : Control
 
     private static readonly IPen SkidPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(90, 20, 20, 20)), 0.45);
 
-    private void DrawSkidMarks(DrawingContext ctx)
+    private void DrawSkidMarks(DrawingContext ctx, Rect view)
     {
         foreach (var car in _race!.Cars)
         {
             foreach (var m in car.SkidMarks)
             {
+                if (!view.Contains(P(m.A))) continue;
                 var dir = (m.B - m.A).Normalized().Perp * 0.8;
                 ctx.DrawLine(SkidPen, P(m.A + dir), P(m.B + dir));
                 ctx.DrawLine(SkidPen, P(m.A - dir), P(m.B - dir));
@@ -762,7 +765,7 @@ public sealed class RaceCanvas : Control
     private static Size Text(DrawingContext ctx, string text, double x, double y, double size, IBrush brush, bool bold = false,
         TextAlign align = TextAlign.Left, IBrush? background = null)
     {
-        var ft = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bold ? Hud.Bold : Hud.Normal, size, brush);
+        var ft = TextCache.Get(text, size, brush, bold);
         var tx = align switch
         {
             TextAlign.Center => x - ft.Width / 2,
@@ -770,7 +773,7 @@ public sealed class RaceCanvas : Control
             _ => x
         };
         if (background != null) ctx.FillRectangle(background, new Rect(tx - 4, y - 1, ft.Width + 8, ft.Height + 2), 3);
-        ctx.DrawText(ft, new Point(tx, y));
+        ft.Draw(ctx, new Point(tx, y));
         return new Size(ft.Width, ft.Height);
     }
 
@@ -826,9 +829,8 @@ public sealed class RaceCanvas : Control
         Text(ctx, double.IsNaN(record) ? "--" : MathUtil.FormatTime(record), 90, 150, 13, Hud.Purple, true);
         Text(ctx, race.Track.Definition.Name, 250, 150, 11, Hud.Grey, false, TextAlign.Right);
 
-        DrawStandings(ctx, w, h);
+        DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
-        DrawMinimap(ctx, w, h);
         DrawGhostDelta(ctx);
         DrawRadio(ctx);
         DrawLightsAndMessages(ctx, w, h);
@@ -851,6 +853,35 @@ public sealed class RaceCanvas : Control
         }
     }
 
+    private const double SlowHudInterval = 1.0 / 15;
+    private DrawingGroup? _slowHud;
+    private Size _slowHudSize;
+    private double _hudAge; // seconds since the slow part was recorded
+
+    /// <summary>Standings and minimap: recorded 15 times a second and replayed in the frames between.</summary>
+    private void DrawSlowHud(DrawingContext ctx, double w, double h)
+    {
+        var size = new Size(w, h);
+        if (_slowHud == null || _hudAge >= SlowHudInterval || _slowHudSize != size)
+        {
+            _slowHud = new DrawingGroup();
+            using (var g = _slowHud.Open())
+            {
+                DrawStandings(g, w, h);
+                DrawMinimap(g, w, h);
+            }
+
+            _slowHudSize = size;
+            _hudAge = 0;
+        }
+
+        _slowHud.Draw(ctx);
+    }
+
+    /// <summary>For the recorded part of the HUD: a DrawingGroup drops the corner radius of FillRectangle.</summary>
+    private static void FillRounded(DrawingContext ctx, IBrush brush, Rect rect, double radius) =>
+        ctx.DrawGeometry(brush, null, new RectangleGeometry(rect, radius, radius));
+
     private void DrawStandings(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
@@ -859,7 +890,7 @@ public sealed class RaceCanvas : Control
         var rows = race.Standings.Count;
         // Big fields: tighter rows, so the list ends above the minimap (200 px at the bottom right).
         var rowH = Math.Clamp((h - 200 - 24 - 12 - 30 - 12) / Math.Max(1, rows), 15, 22);
-        ctx.FillRectangle(Hud.Panel, new Rect(x, 12, width, 30 + rows * rowH), 8);
+        FillRounded(ctx, Hud.Panel, new Rect(x, 12, width, 30 + rows * rowH), 8);
         if (race.IsOpenSession)
         {
             DrawSessionTimes(ctx, x, width, rowH);
@@ -874,7 +905,7 @@ public sealed class RaceCanvas : Control
         {
             var c = race.Standings[i];
             var y = 40 + i * rowH;
-            if (c.IsPlayer) ctx.FillRectangle(Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
+            if (c.IsPlayer) FillRounded(ctx, Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
             Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
@@ -904,7 +935,7 @@ public sealed class RaceCanvas : Control
         {
             var c = race.Standings[i];
             var y = 40 + i * rowH;
-            if (c.IsPlayer) ctx.FillRectangle(Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
+            if (c.IsPlayer) FillRounded(ctx, Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
             Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
@@ -1060,7 +1091,7 @@ public sealed class RaceCanvas : Control
         const double size = 200;
         var x = w - size - 12;
         var y = h - size - 12;
-        ctx.FillRectangle(Hud.Panel, new Rect(x, y, size, size), 8);
+        FillRounded(ctx, Hud.Panel, new Rect(x, y, size, size), 8);
         var t = race.Track;
         var spanX = t.MaxX - t.MinX;
         var spanY = t.MaxY - t.MinY;
