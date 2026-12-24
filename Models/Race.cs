@@ -523,9 +523,6 @@ public sealed class Race
     // Player input
     public bool InputLeft, InputRight, InputThrottle, InputBrake, InputDrs;
 
-    /// <summary>X: brake as hard as possible (locks the tyres: marks and extra wear).</summary>
-    public bool InputStrongBrake;
-
     public void TogglePitRequest()
     {
         if (Player.Pit == PitPhase.Service)
@@ -728,7 +725,7 @@ public sealed class Race
         var rate = Math.Sign(target) != Math.Sign(Player.Steer) || target == 0 ? 7.0 : 4.0;
         Player.Steer = LimitPlayerSteer(MathUtil.MoveTowards(Player.Steer, target, rate * dt));
         Player.Throttle = InputThrottle ? 1 : 0;
-        Player.Brake = InputStrongBrake ? 1 : InputBrake ? Physics.NormalBrake : 0;
+        Player.Brake = InputBrake ? Player.BrakePressure : 0;
         Player.DrsRequested = InputDrs;
     }
 
@@ -859,6 +856,18 @@ public sealed class Race
 
     public void KersModeUp() => Player.KersMode = Math.Min(Physics.KersMaxMode, Player.KersMode + 1);
     public void KersModeDown() => Player.KersMode = Math.Max(0, Player.KersMode - 1);
+
+    /// <summary>One step more (+1) or less (-1) brake pressure for the player.</summary>
+    public void ChangeBrakePressure(int steps)
+    {
+        // Rounded, so that 80% is exactly the lock-up limit and not a hair above it.
+        Player.BrakePressure = Math.Round(Math.Clamp(Player.BrakePressure + steps * Physics.BrakePressureStep,
+            Physics.MinBrakePressure, Physics.MaxBrakePressure), 2);
+        var locks = Player.BrakePressure > Physics.LockUpBrake;
+        _messages.RemoveAll(m => m.Text.StartsWith("Brake pressure ")); // several presses: only the last one shows
+        Message($"Brake pressure {Player.BrakePressure * 100:0}%{(locks ? " - locks the tyres at speed" : "")}",
+            locks ? Color.FromRgb(255, 120, 80) : Color.FromRgb(200, 200, 200), 1.5);
+    }
 
     /// <summary>Distance (m) along the track to the nearest car physically ahead.</summary>
     public double GapToCarAhead(Car car)

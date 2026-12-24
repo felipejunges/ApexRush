@@ -103,7 +103,6 @@ public sealed class RaceCanvas : Control
             _race.InputRight = _keys.Contains(Key.Right) || wasdSteer && _keys.Contains(Key.D);
             _race.InputThrottle = _keys.Contains(Key.Up) || _keys.Contains(Key.W);
             _race.InputBrake = _keys.Contains(Key.Down) || _keys.Contains(Key.S);
-            _race.InputStrongBrake = _keys.Contains(Key.X);
             _race.InputDrs = _keys.Contains(Key.Space);
             _race.Update(dt);
             UpdateCamera(Math.Min(dt, 0.1));
@@ -161,6 +160,12 @@ public sealed class RaceCanvas : Control
                 break;
             case Key.LeftCtrl or Key.RightCtrl when !repeat:
                 _race.KersModeDown();
+                break;
+            case Key.D1: // held down, they keep stepping
+                _race.ChangeBrakePressure(-1);
+                break;
+            case Key.D2:
+                _race.ChangeBrakePressure(1);
                 break;
             case Key.A when _race.Settings.ManualGearbox && !repeat:
                 _race.ShiftUp();
@@ -501,7 +506,7 @@ public sealed class RaceCanvas : Control
         {
             if (v > 0.005) L($"-{v:0.00} {what}", DebugMinus);
         }
-        Minus(d.Brake, $"brakes {(p.Brake > Physics.LockUpBrake ? "STRONG - locked, wearing tyres" : "normal")} (pedal {p.Brake * 100:0}%, grip {d.BrakeGrip * 100:0}%)");
+        Minus(d.Brake, $"brakes {(p.Brake > Physics.LockUpBrake ? "LOCKED - wearing tyres" : "normal")} (pedal {p.Brake * 100:0}%, grip {d.BrakeGrip * 100:0}%)");
         Minus(d.KersHarvest, "KERS auto charge");
         Minus(d.OverTop, "above top speed");
         Minus(d.SlideScrub, "sliding (tyres scrubbing)");
@@ -1112,6 +1117,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, "km/h", 130, top + 30, 14, Hud.Grey);
         if (p.Slipstream > 0.05)
             Text(ctx, $"TOW +{Physics.SlipstreamTop * p.Slipstream * 100:0.0}%", 130, top + 12, 11, Hud.Cyan, true);
+        Text(ctx, $"BRAKE {p.BrakePressure * 100:0}%", 130, top + 48, 11, p.BrakePressure > Physics.LockUpBrake ? Hud.Red : Hud.Grey, true); // red: locks the tyres
 
         // Gear (right) and rev counter (full width)
         var redline = p.Rpm >= Physics.RedlineRpm;
@@ -1468,7 +1474,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, "ESC - resume     R - restart     Q - quit to menu     F1 - controls", w / 2, h / 2 - 20, 18, Hud.Grey, false, TextAlign.Center);
         if (_race!.CanSkip)
             Text(ctx, "E - skip to the end of qualifying (your best lap stands)", w / 2, h / 2 + 56, 18, Hud.Yellow, true, TextAlign.Center);
-        Text(ctx, (_race!.Settings.ManualGearbox ? "Arrows drive · A/Z gear up/down" : "Arrows/WASD drive") + " · SPACE DRS · SHIFT/CTRL KERS mode · C auto charge · P pit / release from box · T next tyre · H corner hints · +/- zoom", w / 2, h / 2 + 20, 14, Hud.Grey, false,
+        Text(ctx, (_race!.Settings.ManualGearbox ? "Arrows drive · A/Z gear up/down" : "Arrows/WASD drive") + " · 1/2 brake pressure · SPACE DRS · SHIFT/CTRL KERS mode · C auto charge · P pit / release from box · T next tyre · H corner hints · +/- zoom", w / 2, h / 2 + 20, 14, Hud.Grey, false,
             TextAlign.Center);
     }
 

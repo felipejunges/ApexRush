@@ -39,8 +39,8 @@ public static class CornerAdvisor
         if (v < 8 || car.InPitLane) return default;
 
         var maxLat = car.MaxLateral(car.OffTrack) * GripMargin;
-        // Timed for a normal stop (Down/S); strong braking (X) leaves some margin for braking later.
-        var decel = Physics.BrakeDecel * Physics.NormalBrake * Math.Clamp(car.Grip, 0.55, 1.1) * (car.OffTrack ? 0.6 : 1) * 0.95;
+        // Timed for the brake pressure the player has set.
+        var decel = Physics.BrakeDecel * car.BrakePressure * Math.Clamp(car.Grip, 0.55, 1.1) * (car.OffTrack ? 0.6 : 1) * 0.95;
         var lookAhead = v * v / (2 * decel) + v * WarningSeconds + 20;
         var steps = (int)(lookAhead / Track.Spacing);
 

@@ -47,9 +47,10 @@ public static class KeyboardGuide
         {
             ["Up"] = new(Group.Driving, "Throttle", "Accelerate (also leaves the garage in practice / qualifying)", "Gas"),
             ["W"] = new(Group.Driving, "Throttle", "Accelerate (same as UP)", "Gas"),
-            ["Down"] = new(Group.Driving, "Brake", "Normal braking: no lock-up, no marks"),
-            ["S"] = new(Group.Driving, "Brake", "Normal braking (same as DOWN)"),
-            ["X"] = new(Group.Driving, "STRONG brake", "Strong braking: stops ~25% shorter but locks the tyres (marks + extra wear)", "Strong"),
+            ["Down"] = new(Group.Driving, "Brake", "Brake, with the pressure set by 1 and 2"),
+            ["S"] = new(Group.Driving, "Brake", "Brake (same as DOWN)"),
+            ["1"] = new(Group.Driving, "Less brake", "Brake pressure down 5% (50% at least): longer stops, cooler tyres", "Brake -"),
+            ["2"] = new(Group.Driving, "More brake", "Brake pressure up 5% (starts at 75%): shorter stops, but above 80% the tyres lock at speed (marks, heat and extra wear)", "Brake +"),
             ["Left"] = new(Group.Driving, "Steer", "Steer left"),
             ["Right"] = new(Group.Driving, "Steer", "Steer right"),
             ["Space"] = new(Group.Power, "Open DRS", "Open DRS in the DRS zone when it is enabled (+10% speed). Closes when you brake"),

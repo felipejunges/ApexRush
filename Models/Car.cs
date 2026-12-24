@@ -57,8 +57,11 @@ public static class Physics
     public const double EngineAccel = 13.5;
     public const double BrakeDecel = 30;
 
-    /// <summary>Brake pedal of a normal stop (Down/S): no lock-up, no marks.</summary>
+    /// <summary>The player's brake pressure at the start of a session (<see cref="Car.BrakePressure"/>): no lock-up, no marks.</summary>
     public const double NormalBrake = 0.75;
+
+    /// <summary>Range and step of the player's brake pressure.</summary>
+    public const double MinBrakePressure = 0.5, MaxBrakePressure = 1, BrakePressureStep = 0.05;
 
     /// <summary>Above this pedal the tyres lock: shorter stop, but skid marks and flat-spotting wear.</summary>
     public const double LockUpBrake = 0.8;
@@ -739,6 +742,9 @@ public sealed class Car
 
     /// <summary>0 = only recharge, 3 = maximum deployment.</summary>
     public int KersMode { get; set; } = 2;
+
+    /// <summary>How hard the player's brake key presses the pedal (0..1). The AI modulates the pedal itself.</summary>
+    public double BrakePressure { get; set; } = Physics.NormalBrake;
 
     public bool KersDeploying { get; private set; }
     public bool KersCharging { get; private set; }
