@@ -310,7 +310,9 @@ public sealed class RaceCanvas : Control
                     DrawCar(ctx, car);
                 }
 
-                if (!upper) _visual.DrawBridge(ctx);
+                if (upper) continue;
+                PitCrewVisual.Draw(ctx, _race, view);
+                _visual.DrawBridge(ctx);
             }
 
             _visual.DrawScenery(ctx, view);
@@ -1044,7 +1046,7 @@ public sealed class RaceCanvas : Control
         y += 24;
         var pitText = p.Pit switch
         {
-            PitPhase.ToBox => "PIT LANE - limiter on",
+            PitPhase.ToBox => p.CrewReady < 1 ? $"PIT LANE - crew ready in {p.CrewReadyIn:0}s" : "PIT LANE - crew ready",
             PitPhase.Service when p.PitTimer < p.CrewDelay => $"CREW GETTING READY  {p.CrewDelay - p.PitTimer:0.0}s",
             PitPhase.Service when p.PitCanLeave && p.PitTimer < p.RepairDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s - accelerate to skip",
             PitPhase.Service when p.PitTimer < p.RepairDoneAt && p.PitTimer >= p.TyresDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * 100:0}%",
@@ -1056,7 +1058,7 @@ public sealed class RaceCanvas : Control
             PitPhase.TowPenalty => $"TOW PENALTY {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s",
             PitPhase.Garage when p.Finished => "IN THE GARAGE - session over",
             PitPhase.Garage => "IN THE GARAGE - press UP to go out",
-            _ when p.PitRequested => "PIT REQUESTED [P to cancel]",
+            _ when p.PitRequested => p.CrewReady < 1 ? $"PIT - crew ready in {p.CrewReadyIn:0}s [P to cancel]" : "PIT - crew ready [P to cancel]",
             _ => "[P] request pit stop"
         };
         var pitBrush = p.Pit == PitPhase.Service && p.PitTimer < p.CrewDelay ? Hud.Red

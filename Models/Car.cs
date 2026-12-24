@@ -134,8 +134,14 @@ public static class Physics
     /// <summary>Pit lane speed limit (m/s, ~80 km/h).</summary>
     public const double PitSpeedLimit = 22;
 
-    /// <summary>Extra time when the crew was not told in advance that the car is coming in.</summary>
-    public const double UnplannedCrewDelay = 5;
+    /// <summary>Time the pit crew needs to get ready once the driver has requested the stop (or, if not, drives into the pit lane).</summary>
+    public const double CrewReadyTime = 10;
+
+    /// <summary>The crew goes back into the garage after a stop or a cancelled request (s).</summary>
+    public const double CrewLeaveTime = 4;
+
+    /// <summary>The crew runs to the car that has stopped, and steps back before it leaves (s).</summary>
+    public const double CrewStepTime = 0.5;
 
     public const double TyreChangeTime = 3.0;
 
@@ -634,7 +640,29 @@ public sealed class Car
     public PitPhase Pit { get; set; } = PitPhase.None;
     public bool InPitLane => Pit != PitPhase.None;
     public int PitBox { get; set; }
+
+    /// <summary>Time in the box before the crew can start: what it still needed to get ready when the car stopped.</summary>
     public double CrewDelay { get; set; }
+
+    /// <summary>How far the crew has got ready: 0 = in the garage, 1 = ready (<see cref="Physics.CrewReadyTime"/> after the request).</summary>
+    public double CrewReady { get; private set; }
+
+    /// <summary>Seconds until the crew is ready, once requested.</summary>
+    public double CrewReadyIn => (1 - CrewReady) * Physics.CrewReadyTime;
+
+    /// <summary>0 = the crew waits beside the box, 1 = everybody is at the car (only for show).</summary>
+    public double CrewAtCar { get; private set; }
+
+    /// <summary>The crew gets ready while a stop is requested and stays out until the car leaves; otherwise it goes back in.</summary>
+    public void UpdateCrew(double dt)
+    {
+        var called = PitRequested || TowRequested || Pit is PitPhase.ToBox or PitPhase.TowPenalty or PitPhase.Service;
+        var working = Pit == PitPhase.Service && PitTimer >= CrewDelay && PitDuration - PitTimer > Physics.CrewStepTime;
+        CrewAtCar = MathUtil.MoveTowards(CrewAtCar, working ? 1 : 0, dt / Physics.CrewStepTime);
+        if (called) CrewReady = Math.Min(1, CrewReady + dt / Physics.CrewReadyTime);
+        else if (CrewAtCar <= 0) CrewReady = Math.Max(0, CrewReady - dt / Physics.CrewLeaveTime);
+    }
+
     public TyreCompound NextCompound { get; set; } = TyreCompound.Hard;
 
     /// <summary>The player wants to keep the tyres at the next stop.</summary>
@@ -725,6 +753,9 @@ public sealed class Car
 
     /// <summary>This stop's plan: fit new tyres (<see cref="NextCompound"/>)?</summary>
     public bool PitChangeTyres { get; set; } = true;
+
+    /// <summary>New tyres at this stop, or at the next one while the car is still on its way.</summary>
+    public bool PitChangeTyresPlanned => Pit is PitPhase.Service or PitPhase.ToExit ? PitChangeTyres : !KeepTyres;
 
     /// <summary>A wheel is missing: it goes on together with the tyres, before the car may leave.</summary>
     public bool PitFitWheel { get; set; }

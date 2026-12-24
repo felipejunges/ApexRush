@@ -509,7 +509,7 @@ public sealed class Race
         if (Player.Finished || Player.InPitLane) return;
         Player.PitRequested = !Player.PitRequested;
         Message(Player.PitRequested
-            ? $"Pit stop requested - take the pit entry on the {Track.PitSideText} before the line"
+            ? $"Pit stop requested - crew ready in {Player.CrewReadyIn:0}s. Take the pit entry on the {Track.PitSideText} before the line"
             : "Pit stop cancelled", Color.FromRgb(255, 220, 80));
     }
 
@@ -619,7 +619,12 @@ public sealed class Race
         UpdateStandings();
         PlayerAdvice = Player.Finished || Skipping ? default : CornerAdvisor.Compute(Player, Track);
         if (!Skipping) UpdateCrossingWarning();
-        foreach (var car in Cars) car.CoolDown(dt);
+        foreach (var car in Cars)
+        {
+            car.CoolDown(dt);
+            car.UpdateCrew(dt);
+        }
+
         Ghost.Update(Player, Time, Player.Ai == null && !Player.Finished && (!IsOpenSession || Player.LapValid));
         if (!Skipping) Radio.Update();
         if (Player.Finished && State == RaceState.Running) State = RaceState.Finished;
@@ -879,7 +884,9 @@ public sealed class Race
 
     private bool _playerWasInEntryGate;
 
-    public int PlayerPitBox => Cars.IndexOf(Player) % Track.PitBoxCount;
+    public int PlayerPitBox => PitBoxOf(Player);
+
+    public int PitBoxOf(Car car) => Cars.IndexOf(car) % Track.PitBoxCount;
 
     /// <summary>
     /// A car enters the pit lane by leaving the track on the pit side inside the entry zone.
@@ -906,16 +913,18 @@ public sealed class Race
     {
         car.Pit = PitPhase.ToBox;
         car.LapValid = false; // an in-lap never counts
-        car.PitBox = Cars.IndexOf(car) % Track.PitBoxCount;
-        car.CrewDelay = car.PitRequested ? 0 : Physics.UnplannedCrewDelay;
+        car.PitBox = PitBoxOf(car);
+        var requested = car.PitRequested;
+        car.PitRequested = true; // a driver who forgot to request the stop does it by driving in: the crew only starts now
         car.DrsAllowed = false;
         if (car.IsPlayer)
         {
             _playerWasInEntryGate = false;
-            Message(car.PitRequested
-                    ? "Pit lane - limiter on. Crew is ready!"
-                    : $"Unplanned stop! The crew needs {Physics.UnplannedCrewDelay:0}s to get ready",
-                car.PitRequested ? Color.FromRgb(255, 220, 80) : Color.FromRgb(255, 120, 60), 4);
+            var ready = car.CrewReady >= 1;
+            Message(ready ? "Pit lane - limiter on. Crew is ready!"
+                    : requested ? $"Pit lane - limiter on. Crew ready in {car.CrewReadyIn:0}s"
+                    : $"No stop requested! The crew comes out now - ready in {car.CrewReadyIn:0}s",
+                ready ? Color.FromRgb(255, 220, 80) : Color.FromRgb(255, 120, 60), 4);
         }
     }
 
@@ -1180,6 +1189,7 @@ public sealed class Race
         car.Speed = 0;
         car.PitTimer = 0;
         car.PitRepairTime = car.Damage * Physics.FullRepairTime;
+        car.CrewDelay = car.CrewReadyIn; // set before ServiceTime, which counts from it
         car.PitDuration = ServiceTime(car); // nothing to do: drive straight through the box
         // Practice / qualifying: no hurry - the car stays in the box until the driver presses P.
         if (IsOpenSession && car.IsPlayer) car.PitDuration = double.PositiveInfinity;
@@ -1188,7 +1198,7 @@ public sealed class Race
         car.Position = Track.PointAt(boxS, Track.PitBoxLateral);
         car.Heading = Track.TangentAt(boxS).Angle;
         if (car.IsPlayer)
-            Message((car.CrewDelay > 0 ? $"Crew wasn't ready - +{car.CrewDelay:0}s! " : "Box! ") +
+            Message((car.CrewDelay > 0 ? $"Crew not ready yet - {car.CrewDelay:0.0}s! " : "Box! ") +
                     ServicePlanText(car),
                 car.CrewDelay > 0 ? Color.FromRgb(255, 120, 60) : Color.FromRgb(255, 220, 80), 4);
     }
@@ -1796,7 +1806,7 @@ public sealed class Race
     /// </summary>
     private void TowToPit(Car car)
     {
-        car.PitBox = Cars.IndexOf(car) % Track.PitBoxCount;
+        car.PitBox = PitBoxOf(car);
         var drive = TimeToPitBox(car, car.TrackS, out var distance);
         car.TowedFrom = car.Progress;
         var progress = car.Progress + distance;
@@ -1812,7 +1822,7 @@ public sealed class Race
         car.Pit = PitPhase.TowPenalty;
         car.PitTimer = 0;
         car.TowPenaltyTime = Math.Max(1, Physics.TowPenaltyFactor * drive);
-        car.CrewDelay = 0; // the crew saw it coming
+        // The crew has been getting ready since the tow was called.
         car.Tows++;
         TowCount++;
         Message(car.IsPlayer

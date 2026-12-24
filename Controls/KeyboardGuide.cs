@@ -58,7 +58,7 @@ public static class KeyboardGuide
             ["LCtrl"] = new(Group.Power, "KERS -", "KERS mode down (mode 0 = only charge)"),
             ["RCtrl"] = new(Group.Power, "KERS -", "KERS mode down"),
             ["C"] = new(Group.Power, "Auto charge", "Toggle KERS auto charge: also charges whenever you are off the throttle, braking included (and slows you when coasting)", "Auto"),
-            ["P"] = new(Group.Pits, "Pit / Release", "Request a pit stop. Tyres and fuel are set with T and < >; damage is always repaired. In the box: stop fuelling and release the car. Accelerate to skip the rest of the repairs once the tyres and fuel are done", "Pit"),
+            ["P"] = new(Group.Pits, "Pit / Release", "Request a pit stop: the crew needs 10 s to get ready, and only starts when you drive into the pit lane if you forget. Tyres and fuel are set with T and < >; damage is always repaired. In the box: stop fuelling and release the car. Accelerate to skip the rest of the repairs once the tyres and fuel are done", "Pit"),
             ["T"] = new(Group.Pits, "Next tyre", "Tyres for the next stop: hard, soft or none (keep these)", "Tyre"),
             ["Comma"] = new(Group.Pits, "Less fuel", "Next stop: 5% less fuel (starts on auto: just enough to finish)", "Fuel -"),
             ["Dot"] = new(Group.Pits, "More fuel", "Next stop: 5% more fuel", "Fuel +"),

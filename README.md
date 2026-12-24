@@ -13,7 +13,7 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 - **Sessions:** free practice, qualifying (a timed session that sets the grid; ESC, then E skips to the end and keeps your best lap), and the race.
 - **Start lights:** five red lights come on, then go out.
 - **Tyres:** Soft (more grip, wears fast) and Hard (less grip, lasts longer). Worn tyres lose grip.
-- **Pit stops:** change tyres, add fuel and repair damage. Set the tyres and fuel while driving; once they are done, accelerate to skip the rest of the repairs. The pit lane has a speed limiter.
+- **Pit stops:** your crew comes out when you request the stop and needs 10 seconds to get ready. If you forget, it only starts when you drive into the pit lane. Change tyres, add fuel and repair damage. Set the tyres and fuel while driving; once they are done, accelerate to skip the rest of the repairs. The pit lane has a speed limiter.
 - **DRS:** in the DRS zone you can open the rear wing for extra top speed, if you were close enough to the car ahead at the detection line. Braking closes it.
 - **KERS / energy:** harvest energy under braking and deploy it for a power boost, in several modes.
 - **Slipstream:** following closely gives you a tow on the straights.
@@ -40,7 +40,7 @@ Map data © OpenStreetMap contributors, under the ODbL.
 | Shift / Ctrl | KERS mode up / down |
 | C | Toggle automatic KERS charging |
 | A / Z | Shift up / down (manual gearbox) |
-| P | Request a pit stop |
+| P | Request a pit stop (the crew is ready 10 seconds later) |
 | T | Tyres for the next stop: hard, soft or none |
 | < / > | Less / more fuel at the next stop (automatic until you change it) |
 | H | Corner hints on / off |
