@@ -7,7 +7,10 @@ namespace ApexRush.Models;
 public enum TyreCompound
 {
     Soft,
-    Hard
+    Hard,
+
+    /// <summary>Rain tyre: works on a wet track, overheats on a dry one.</summary>
+    Wet
 }
 
 public enum Difficulty
@@ -437,8 +440,9 @@ public static class Physics
         return GearCount;
     }
 
-    public static double CompoundGrip(TyreCompound c) => c == TyreCompound.Soft ? 1.0 : 0.925;
-    public static double CompoundWear(TyreCompound c) => c == TyreCompound.Soft ? 1.0 / 19000 : 1.0 / 46000;
+    public static double CompoundGrip(TyreCompound c) => c switch { TyreCompound.Soft => 1.0, TyreCompound.Hard => 0.925, _ => 0.87 };
+    public static double CompoundWear(TyreCompound c) => c switch { TyreCompound.Soft => 1.0 / 19000, TyreCompound.Hard => 1.0 / 46000, _ => 1.0 / 32000 };
+    public static string CompoundName(TyreCompound c) => c switch { TyreCompound.Soft => "SOFT", TyreCompound.Hard => "HARD", _ => "WET" };
 
     /// <summary>How much grip is left for a given wear (0 = new, 1 = destroyed).</summary>
     public static double WearGripFactor(double wear) => 1 - 0.45 * Math.Pow(Math.Clamp(wear, 0, 1), 1.5);
@@ -465,9 +469,22 @@ public static class Physics
     /// <summary>Locked wheels under strong braking (°C/s).</summary>
     public const double TyreLockUpHeat = 8;
 
-    /// <summary>Grip left at a tyre temperature: 1 in the ideal window, about 0.86 fresh from the pits.</summary>
+    // A wet track works on the cars through the tyre temperature only.
+    /// <summary>Share of its heat a slick (soft, hard) still makes on a soaked track: the water keeps it cold.</summary>
+    public const double SlickWetHeat = 0.05;
+    /// <summary>A wet tyre is made to run cool: on a dry track it makes this much more heat, and overheats.</summary>
+    public const double WetTyreDryHeat = 1.6;
+    /// <summary>Grip of a tyre at the ambient temperature. A slick on a soaked track gets close to this.</summary>
+    public const double FrozenTyreGrip = 0.55;
+
+    /// <summary>Heat a tyre makes on a track this wet (0..1), relative to a slick on a dry track.</summary>
+    public static double WetHeatFactor(TyreCompound c, double wetness) =>
+        c == TyreCompound.Wet ? WetTyreDryHeat + (1 - WetTyreDryHeat) * wetness : 1 + (SlickWetHeat - 1) * wetness;
+
+    /// <summary>Grip left at a tyre temperature: 1 in the ideal window, about 0.86 fresh from the pits, much less when colder still.</summary>
     public static double TemperatureGripFactor(double temp) =>
-        temp < TyreIdealMin ? Math.Max(0.8, 1 - 0.14 * (TyreIdealMin - temp) / (TyreIdealMin - TyreColdTemp))
+        temp < TyreColdTemp ? FrozenTyreGrip + (0.86 - FrozenTyreGrip) * Math.Max(0, temp - TyreAmbientTemp) / (TyreColdTemp - TyreAmbientTemp)
+        : temp < TyreIdealMin ? 1 - 0.14 * (TyreIdealMin - temp) / (TyreIdealMin - TyreColdTemp)
         : temp > TyreIdealMax ? Math.Max(0.8, 1 - 0.15 * (temp - TyreIdealMax) / 25)
         : 1;
 
@@ -624,6 +641,9 @@ public sealed class Car
     /// <summary>Temperature of the tyres (°C).</summary>
     public double TyreTemp { get; set; } = Physics.TyreStartTemp;
 
+    /// <summary>Water on the track, 0..1 (set by the race each step).</summary>
+    public double TrackWetness { get; set; }
+
     public bool TyresCold => TyreTemp < Physics.TyreIdealMin;
     public bool TyresHot => TyreTemp > Physics.TyreIdealMax;
 
@@ -637,14 +657,17 @@ public sealed class Car
 
     /// <summary>
     /// The tyres settle towards a temperature given by the speed, the cornering load (0..1 of the grip) and the brakes.
-    /// Sliding (<paramref name="excess"/>, m/s² beyond the grip) and locked wheels heat them on top of that.
+    /// Sliding (<paramref name="excess"/>, m/s² beyond the grip) and locked wheels heat them on top of that. How much of that
+    /// heat they really get depends on the tyre and the water on the track.
     /// </summary>
     private void UpdateTyreTemperature(double dt, double load, double brake, double excess, bool locked)
     {
+        var made = Physics.WetHeatFactor(Compound, TrackWetness);
         var rolling = Math.Min(1, Speed / Physics.TyreHeatSpeed);
-        var settle = Physics.TyreAmbientTemp + rolling * (Physics.TyreRollingHeat + Physics.TyreCornerHeat * load + Physics.TyreBrakeHeat * brake);
+        var settle = Physics.TyreAmbientTemp + made * rolling * (Physics.TyreRollingHeat + Physics.TyreCornerHeat * load + Physics.TyreBrakeHeat * brake);
         var rate = (0.25 + 0.75 * rolling) / (settle > TyreTemp ? Physics.TyreWarmTime : Physics.TyreCoolTime);
-        var heat = (settle - TyreTemp) * rate + Physics.TyreSlideHeat * Math.Min(Physics.TyreMaxSlide, excess) + (locked ? Physics.TyreLockUpHeat : 0);
+        var heat = (settle - TyreTemp) * rate +
+                   made * (Physics.TyreSlideHeat * Math.Min(Physics.TyreMaxSlide, excess) + (locked ? Physics.TyreLockUpHeat : 0));
         if (Compound == TyreCompound.Hard) heat *= Physics.HardTyreWarmFactor;
         TyreTemp = Math.Clamp(TyreTemp + heat * dt, Physics.TyreAmbientTemp, Physics.TyreMaxTemp);
     }
@@ -757,6 +780,9 @@ public sealed class Car
     }
 
     public TyreCompound NextCompound { get; set; } = TyreCompound.Hard;
+
+    /// <summary>The driver chose the tyres for the next stop (T). Until then the plan follows the weather.</summary>
+    public bool NextTyresChosen { get; set; }
 
     /// <summary>The player wants to keep the tyres at the next stop.</summary>
     public bool KeepTyres { get; set; }

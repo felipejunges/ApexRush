@@ -40,9 +40,14 @@ public sealed class TeamRadio
     private double _newPlaceAt;
     private Car? _nearAhead, _nearBehind;
 
+    private bool _raining;
     private double _lapFuel = double.NaN; // tank at the start of the lap; NaN: this lap does not count (pits)
 
-    public TeamRadio(Race race) => _race = race;
+    public TeamRadio(Race race)
+    {
+        _race = race;
+        _raining = race.Weather.Raining;
+    }
 
     /// <summary>The last message sent (it stays readable after <see cref="IsTalking"/> ends).</summary>
     public string Text { get; private set; } = "";
@@ -132,9 +137,19 @@ public sealed class TeamRadio
         else if (p.Damage >= 0.25 && !p.PitRequested)
             Say(p.Damage >= 0.5 ? RadioLevel.Necessary : RadioLevel.Normal, "damage",
                 $"The car is damaged, about {p.Damage * Physics.DamageTopSpeedLoss * Physics.TopSpeed * 3.6:0} km/h down. Repairs take {p.Damage * Physics.FullRepairTime:0} s.", 90);
-        if (p.TyreTemp > Physics.TyreIdealMax + 5)
+        if (_race.Weather.Raining != _raining)
+        {
+            _raining = _race.Weather.Raining;
+            if (_raining) Say(RadioLevel.Necessary, "weather", $"It's raining. The track will be soaked in about a minute, and slick tyres will go cold.", 0, Kind.Urgent);
+            else Say(RadioLevel.Necessary, "weather", $"The rain has stopped. The track will dry in about two minutes, and wet tyres will overheat.", 0, Kind.Urgent);
+        }
+        if (_race.WrongTyres(p) && !p.PitRequested && !p.Finished && (_race.IsOpenSession || LapsLeft(p) > 3))
+            Say(RadioLevel.Necessary, "wrongTyres", p.Compound == TyreCompound.Wet
+                ? (FormattableString)$"The track is dry enough for slicks. Box for new tyres."
+                : $"It's too wet for slicks. Box for wet tyres.", 60);
+        else if (p.TyreTemp > Physics.TyreIdealMax + 5)
             Say(RadioLevel.Normal, "tyresHot", $"Your tyres are overheating. Ease off in the corners, and don't lock the brakes.", 60);
-        else if (p.TyreTemp < Physics.TyreIdealMin - 15 && !p.Finished)
+        else if (p.TyreTemp < Physics.TyreIdealMin - 15 && !p.Finished && (p.Compound == TyreCompound.Wet || _race.Weather.Wetness < 0.2))
             Say(RadioLevel.Normal, "tyresCold", $"Your tyres are cold. Brake early until they warm up.", 90);
         if (p.PitRequested) return; // already coming in
         if (p.TyreWear > 0.8) Say(RadioLevel.Necessary, "tyresGone", $"Your tyres are finished. Box as soon as you can.", 90);
@@ -361,7 +376,7 @@ public sealed class TeamRadio
     private double LapsLeft(Car p) => _race.EstimateRemainingDistance(p) / _race.Track.Length;
 
     /// <summary>A stop is worth it for something other than fuel.</summary>
-    private bool NeedsWork(Car p) => LapsLeft(p) > 1 && (p.TyreWear > 0.55 && LapsLeft(p) > 2 || p.Damage >= 0.3 || p.HasLostWheel);
+    private bool NeedsWork(Car p) => LapsLeft(p) > 1 && (p.TyreWear > 0.55 && LapsLeft(p) > 2 || _race.WrongTyres(p) && LapsLeft(p) > 3 || p.Damage >= 0.3 || p.HasLostWheel);
 
     /// <summary>Only just short of fuel: a little lifting may save the stop.</summary>
     private bool NearlyEnoughFuel(Car p) => p.Fuel < _race.FuelNeededToFinish(p) && p.Fuel > 0.96 * _race.FuelNeededToFinish(p);
@@ -403,7 +418,8 @@ public sealed class TeamRadio
             Say(RadioLevel.Necessary, "fuelset", $"Careful, that fuel won't reach the finish. We need {plan.Need * 100:0}%.", 10, Kind.Urgent);
         else
         {
-            var tyres = p.KeepTyres ? "No tyres" : p.NextCompound == TyreCompound.Soft ? "Soft tyres" : "Hard tyres";
+            var tyres = p.KeepTyres ? "No tyres"
+                : p.NextCompound switch { TyreCompound.Soft => "Soft tyres", TyreCompound.Hard => "Hard tyres", _ => "Wet tyres" };
             var fuel = plan.AddsFuel ? F($"fuel to {plan.Target * 100:0}%") : "no fuel";
             Say(RadioLevel.Normal, "copy", $"Copy. {tyres}, {fuel}.", 5, Kind.Urgent);
         }

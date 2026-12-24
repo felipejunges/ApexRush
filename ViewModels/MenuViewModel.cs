@@ -55,7 +55,15 @@ public partial class MenuViewModel : ViewModelBase
         IsConsumption2 = o.Consumption == 2;
         IsConsumption4 = !(IsConsumption1 || IsConsumption2);
         IsHardTyre = o.StartCompound == TyreCompound.Hard;
-        IsSoft = !IsHardTyre;
+        IsWetTyre = o.StartCompound == TyreCompound.Wet;
+        IsSoft = !(IsHardTyre || IsWetTyre);
+        IsTrackWet = o.Conditions == TrackConditions.Wet;
+        IsTrackRandom = o.Conditions == TrackConditions.Random;
+        IsTrackCustom = o.Conditions == TrackConditions.Custom;
+        IsTrackGodMode = o.Conditions == TrackConditions.GodMode;
+        IsTrackDry = !(IsTrackWet || IsTrackRandom || IsTrackCustom || IsTrackGodMode);
+        StartsWet = o.StartsWet;
+        WeatherChangeMinutes = Math.Clamp(o.WeatherChangeMinutes, 0, 60);
         StartFuel = Math.Clamp(o.StartFuel, 10, 100);
         IsManual = o.ManualGearbox;
         IsAutomatic = !IsManual;
@@ -199,6 +207,49 @@ public partial class MenuViewModel : ViewModelBase
 
     [ObservableProperty] private bool _isSoft = true;
     [ObservableProperty] private bool _isHardTyre;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isWetTyre;
+
+    // Track conditions
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackDry = true;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackWet;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackRandom;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackCustom;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackGodMode;
+
+    /// <summary>Custom conditions: how it starts, and every how many minutes the rain starts or stops (0 = never).</summary>
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(StartsDry), nameof(ConditionsHint))] private bool _startsWet;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private decimal? _weatherChangeMinutes = 3;
+
+    public bool StartsDry
+    {
+        get => !StartsWet;
+        set => StartsWet = !value;
+    }
+
+    private TrackConditions Conditions => IsTrackWet ? TrackConditions.Wet
+        : IsTrackRandom ? TrackConditions.Random
+        : IsTrackCustom ? TrackConditions.Custom
+        : IsTrackGodMode ? TrackConditions.GodMode
+        : TrackConditions.Dry;
+
+    public string ConditionsHint
+    {
+        get
+        {
+            var (text, wetStart) = Conditions switch
+            {
+                TrackConditions.Wet => ("It rains all the time.", (bool?)true),
+                TrackConditions.Random => ("Dry or wet at the start, and it may change at any time. If your starting tyres do not suit the start, the team changes them.", null),
+                TrackConditions.Custom => ((WeatherChangeMinutes ?? 0) == 0 ? "Stays like this for the whole session."
+                    : $"The rain {(StartsWet ? "stops" : "starts")} after {WeatherChangeMinutes:0} min, and changes again every {WeatherChangeMinutes:0} min.", StartsWet),
+                TrackConditions.GodMode => ("Starts dry. N starts and stops the rain while driving.", false),
+                _ => ("No rain.", false)
+            };
+            var tyres = wetStart == true && !IsWetTyre ? " Your starting tyres are slicks: they stay cold in the wet."
+                : wetStart == false && IsWetTyre ? " Your starting tyres are wets: they overheat on a dry track." : "";
+            return text + tyres;
+        }
+    }
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelText), nameof(FuelHint))]
     private double _startFuel = 100;
@@ -256,9 +307,12 @@ public partial class MenuViewModel : ViewModelBase
             Mode = IsLapsMode ? RaceMode.Laps : RaceMode.Time,
             Laps = (int)Math.Clamp(Laps ?? 5, 1, 99),
             Minutes = (int)Math.Clamp(Minutes ?? 5, 1, 120),
-            StartCompound = IsHardTyre ? TyreCompound.Hard : TyreCompound.Soft,
+            StartCompound = IsHardTyre ? TyreCompound.Hard : IsWetTyre ? TyreCompound.Wet : TyreCompound.Soft,
             StartFuel = StartFuel / 100.0,
             Consumption = Consumption,
+            Conditions = Conditions,
+            StartsWet = StartsWet,
+            WeatherChangeMinutes = (int)Math.Clamp(WeatherChangeMinutes ?? 0, 0, 60),
             ManualGearbox = IsManual,
             Vsc = IsVscNone ? VscSensitivity.None : IsVscLess ? VscSensitivity.Less : VscSensitivity.Normal,
             BrakingGuide = BrakingGuide,
@@ -275,6 +329,9 @@ public partial class MenuViewModel : ViewModelBase
             Laps = settings.Laps,
             Minutes = settings.Minutes,
             Consumption = settings.Consumption,
+            Conditions = settings.Conditions,
+            StartsWet = settings.StartsWet,
+            WeatherChangeMinutes = settings.WeatherChangeMinutes,
             StartCompound = settings.StartCompound,
             StartFuel = StartFuel,
             ManualGearbox = settings.ManualGearbox,

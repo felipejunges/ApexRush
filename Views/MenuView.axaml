@@ -72,7 +72,7 @@
                         <TextBlock Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"
                                    Text="Yellow line: start/finish · Cyan: DRS zone on the main straight. Cross the DRS detection line (just before it) 1.5s or less behind the car in front, and you may open DRS (SPACE) in the zone for +10% speed, from lap 1. KERS: braking charges the battery; it adds power when accelerating. Contact with other cars causes damage (less top speed) - only a pit stop fixes it. F3: debug overlay showing everything affecting your speed. M: sound on / off."/>
                         <TextBlock Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"
-                                   Text="Controls: Arrows/WASD drive (manual gearbox: A/Z shift, arrows steer) · DOWN/S brake · X strong brake (stops shorter, but locks the tyres: marks and extra wear) · SPACE open DRS · SHIFT/CTRL KERS mode up/down (0 = save, 3 = max) · C KERS auto charge (also charges when off the throttle) · P request pit stop (then drive into the pit lane; damage is always repaired; in the box P stops fuelling, and accelerating skips the rest of the repairs once tyres and fuel are done) · T next tyres (hard / soft / none) · &lt; &gt; fuel for the next stop · H corner hints · +/- more or less team radio · PAGE UP/DOWN zoom · ESC pause"/>
+                                   Text="Controls: Arrows/WASD drive (manual gearbox: A/Z shift, arrows steer) · DOWN/S brake · X strong brake (stops shorter, but locks the tyres: marks and extra wear) · SPACE open DRS · SHIFT/CTRL KERS mode up/down (0 = save, 3 = max) · C KERS auto charge (also charges when off the throttle) · P request pit stop (then drive into the pit lane; damage is always repaired; in the box P stops fuelling, and accelerating skips the rest of the repairs once tyres and fuel are done) · T next tyres (hard / soft / wet / none) · &lt; &gt; fuel for the next stop · N rain on or off (God mode) · H corner hints · +/- more or less team radio · PAGE UP/DOWN zoom · ESC pause"/>
                     </StackPanel>
                     <c:TrackPreview Track="{Binding SelectedTrack}" MinHeight="250"/>
                 </DockPanel>
@@ -129,6 +129,25 @@
                             <NumericUpDown Value="{Binding Minutes}" Minimum="1" Maximum="120" Increment="1" FormatString="0"
                                            IsVisible="{Binding IsTimeMode}" Margin="0,8,0,0"/>
                             </StackPanel>
+
+                            <TextBlock Classes="h2" Text="TRACK CONDITIONS"/>
+                            <WrapPanel>
+                                <RadioButton GroupName="conditions" Content="Dry" IsChecked="{Binding IsTrackDry}"/>
+                                <RadioButton GroupName="conditions" Content="Wet" IsChecked="{Binding IsTrackWet}"/>
+                                <RadioButton GroupName="conditions" Content="Random" IsChecked="{Binding IsTrackRandom}"/>
+                                <RadioButton GroupName="conditions" Content="Custom" IsChecked="{Binding IsTrackCustom}"/>
+                                <RadioButton GroupName="conditions" Content="God mode" IsChecked="{Binding IsTrackGodMode}"/>
+                            </WrapPanel>
+                            <StackPanel IsVisible="{Binding IsTrackCustom}" Margin="0,6,0,0">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Start" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                                    <RadioButton GroupName="weatherStart" Content="Dry" IsChecked="{Binding StartsDry}"/>
+                                    <RadioButton GroupName="weatherStart" Content="Wet" IsChecked="{Binding StartsWet}"/>
+                                </StackPanel>
+                                <TextBlock Text="Change every (minutes, 0 = never)" Margin="0,6,0,4"/>
+                                <NumericUpDown Value="{Binding WeatherChangeMinutes}" Minimum="0" Maximum="60" Increment="1" FormatString="0"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding ConditionsHint}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
                             <TextBlock Classes="h2" Text="TYRE AND FUEL CONSUMPTION"/>
                             <StackPanel Orientation="Horizontal">
@@ -191,6 +210,9 @@
                             </StackPanel>
                             <RadioButton GroupName="tyre" IsChecked="{Binding IsHardTyre}">
                                 <TextBlock><Run Text="Hard" FontWeight="Bold"/><Run Text=" slower, lasts longer"/></TextBlock>
+                            </RadioButton>
+                            <RadioButton GroupName="tyre" IsChecked="{Binding IsWetTyre}">
+                                <TextBlock><Run Text="Wet" Foreground="#5A9BFF" FontWeight="Bold"/><Run Text=" for the rain, overheats in the dry"/></TextBlock>
                             </RadioButton>
 
                             <TextBlock Classes="h2" Text="STARTING FUEL"/>

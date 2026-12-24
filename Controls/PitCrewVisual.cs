@@ -44,6 +44,7 @@ public static class PitCrewVisual
     private static readonly IBrush Helmet = new ImmutableSolidColorBrush(Color.FromRgb(240, 240, 240));
     private static readonly IBrush Rubber = new ImmutableSolidColorBrush(Color.FromRgb(20, 20, 20));
     private static readonly IBrush SoftMark = new ImmutableSolidColorBrush(Color.FromRgb(235, 50, 50));
+    private static readonly IBrush WetMark = new ImmutableSolidColorBrush(Color.FromRgb(70, 140, 255));
     private static readonly IBrush HardMark = new ImmutableSolidColorBrush(Color.FromRgb(240, 240, 240));
     private static readonly IBrush WornMark = new ImmutableSolidColorBrush(Color.FromRgb(90, 90, 95));
     private static readonly IBrush Stop = new ImmutableSolidColorBrush(Color.FromRgb(235, 50, 50));
@@ -126,7 +127,7 @@ public static class PitCrewVisual
                 break;
             case Role.Tyre when car.PitChangeTyresPlanned:
                 ctx.DrawRectangle(Rubber, null, new Rect(0.25, -0.42, 0.45, 0.84), 0.12, 0.12);
-                ctx.FillRectangle(tyresOn ? WornMark : car.NextCompound == TyreCompound.Soft ? SoftMark : HardMark, new Rect(0.42, -0.42, 0.12, 0.84));
+                ctx.FillRectangle(tyresOn ? WornMark : car.NextCompound switch { TyreCompound.Soft => SoftMark, TyreCompound.Hard => HardMark, _ => WetMark }, new Rect(0.42, -0.42, 0.12, 0.84));
                 break;
         }
 

@@ -20,6 +20,9 @@ public sealed record MenuSettings
     public int Laps { get; init; } = 5;
     public int Minutes { get; init; } = 5;
     public int Consumption { get; init; } = RaceSettings.FullConsumption;
+    public TrackConditions Conditions { get; init; } = TrackConditions.Dry;
+    public bool StartsWet { get; init; }
+    public int WeatherChangeMinutes { get; init; } = 3;
     public TyreCompound StartCompound { get; init; } = TyreCompound.Soft;
 
     /// <summary>Percent of the tank.</summary>

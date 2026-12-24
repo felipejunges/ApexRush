@@ -274,6 +274,7 @@ public sealed class TrackVisual
         DrawPieces(ctx, view, _road, null, _runOffPen); // under the pit road, so its junctions stay clean
         ctx.DrawGeometry(null, _pitEdgePen, _pitLane);
         ctx.DrawGeometry(null, _pitLanePen, _pitLane);
+        if (Wetness > 0) ctx.DrawGeometry(null, new ImmutablePen(WaterBrush(Wetness), 8, lineJoin: PenLineJoin.Round, lineCap: PenLineCap.Round), _pitLane);
         ctx.DrawGeometry(null, _markPen, _pitBoxes);
         ctx.DrawGeometry(null, _pitWallPen, _pitWall);
 
@@ -297,6 +298,7 @@ public sealed class TrackVisual
         ctx.DrawGeometry(null, _playerBoxPen, _playerBox);
         DrawPieces(ctx, view, _road, null, _edgePen);
         DrawPieces(ctx, view, _road, null, _asphaltPen);
+        DrawWater(ctx, view);
         DrawPieces(ctx, view, _kerbWhite, Brushes.White, null);
         DrawPieces(ctx, view, _kerbRed, _kerbRedBrush, null);
         ctx.DrawGeometry(Brushes.White, null, _checkerWhite);
@@ -332,6 +334,44 @@ public sealed class TrackVisual
         }
 
         PaintLabel(ctx, view, "DRS", t.DrsZoneStart + 14, 0, 5, Color.FromArgb(150, 80, 210, 255), Math.PI / 2);
+    }
+
+    /// <summary>Water on the asphalt, 0..1: it gets darker, and puddles shine once it is well wet.</summary>
+    public double Wetness { get; set; }
+
+    private static readonly IBrush PuddleBrush = new ImmutableSolidColorBrush(Color.FromRgb(150, 185, 225));
+    private readonly List<(Vec2 Position, double Angle, double Length, double Width)> _puddles = new();
+
+    private static ImmutableSolidColorBrush WaterBrush(double wetness) => new ImmutableSolidColorBrush(Color.FromArgb((byte)(165 * wetness), 14, 22, 42));
+
+    /// <summary>
+    /// The road pieces overlap a little, and a see-through layer would show darker seams there: the wet asphalt is painted
+    /// solid, in the colour in between.
+    /// </summary>
+    private void DrawWater(DrawingContext ctx, Rect view)
+    {
+        if (Wetness <= 0) return;
+        var a = 165 / 255.0 * Wetness;
+        var colour = Color.FromRgb((byte)(62 + (14 - 62) * a), (byte)(63 + (22 - 63) * a), (byte)(70 + (42 - 70) * a));
+        DrawPieces(ctx, view, _road, null, new ImmutablePen(new ImmutableSolidColorBrush(colour), _track.Width, lineJoin: PenLineJoin.Round));
+
+        var shine = Math.Clamp((Wetness - 0.35) / 0.65, 0, 1);
+        if (shine <= 0) return;
+        if (_puddles.Count == 0)
+        {
+            var rnd = new Random(7); // always the same puddles
+            for (var s = 0.0; s < _track.Length; s += 5 + 9 * rnd.NextDouble())
+                _puddles.Add((_track.PointAt(s, (rnd.NextDouble() * 2 - 1) * (_track.HalfWidth - 1.5)), _track.TangentAt(s).Angle,
+                    1 + 2.6 * rnd.NextDouble(), 0.3 + 0.6 * rnd.NextDouble()));
+        }
+
+        using (ctx.PushOpacity(0.3 * shine))
+            foreach (var (position, angle, length, width) in _puddles)
+            {
+                if (!view.Contains(P(position))) continue;
+                using (ctx.PushTransform(Matrix.CreateRotation(angle) * Matrix.CreateTranslation(position.X, position.Y)))
+                    ctx.DrawEllipse(PuddleBrush, null, new Point(0, 0), length, width);
+            }
     }
 
     private void PaintLabel(DrawingContext ctx, Rect view, string text, double s, double lateral, double size, Color color, double turn = 0)
@@ -400,6 +440,7 @@ public sealed class TrackVisual
 
         ctx.DrawGeometry(null, new ImmutablePen(Brushes.White, t.Width + 1.0, lineCap: PenLineCap.Flat), deck);
         ctx.DrawGeometry(null, new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(66, 67, 74)), t.Width, lineCap: PenLineCap.Flat), deck);
+        if (Wetness > 0) ctx.DrawGeometry(null, new ImmutablePen(WaterBrush(Wetness), t.Width, lineCap: PenLineCap.Flat), deck);
 
         foreach (var side in new[] { -1.0, 1.0 })
         {

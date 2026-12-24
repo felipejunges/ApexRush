@@ -200,6 +200,10 @@ public sealed class RaceCanvas : Control
             case Key.G when !repeat:
                 _race.RequestPlayerTow();
                 break;
+            case Key.N when !repeat:
+                if (_race.Weather.CanToggle) _race.ToggleRain();
+                else _race.Message("Only \"God mode\" track conditions let you change the weather (menu)", Color.FromRgb(200, 200, 200), 2);
+                break;
             case Key.H:
                 _showCornerHints = !_showCornerHints;
                 break;
@@ -284,6 +288,7 @@ public sealed class RaceCanvas : Control
 
         var world = Matrix.CreateTranslation(-_camera.X, -_camera.Y) * Matrix.CreateScale(_zoom, _zoom) *
                     Matrix.CreateTranslation(w / 2, h / 2);
+        _visual.Wetness = _race.Weather.Wetness;
         var halfViewW = w / 2 / _zoom + 20;
         var halfViewH = h / 2 / _zoom + 20;
         var view = new Rect(_camera.X - halfViewW, _camera.Y - halfViewH, halfViewW * 2, halfViewH * 2);
@@ -303,6 +308,7 @@ public sealed class RaceCanvas : Control
             {
                 DrawGhost(ctx, upper);
                 if (_debug) DrawWakeCones(ctx, view, upper);
+                DrawSpray(ctx, view, upper);
                 foreach (var car in _race.Cars.OrderBy(c => c.IsPlayer ? 1 : 0))
                 {
                     if ((!car.InPitLane && track.OnBridge(car.TrackS)) != upper) continue;
@@ -319,6 +325,7 @@ public sealed class RaceCanvas : Control
             _visual.DrawScenery(ctx, view);
         }
 
+        DrawRain(ctx, w, h);
         DrawNameTags(ctx, world, w, h);
         if (_showCornerHints) DrawCornerHintHud(ctx, world);
         if (_debug) DrawSpeedDebug(ctx, world);
@@ -330,6 +337,65 @@ public sealed class RaceCanvas : Control
     private static readonly IBrush DebugMinus = new ImmutableSolidColorBrush(Color.FromRgb(255, 120, 110));
     private static readonly IBrush DebugText = new ImmutableSolidColorBrush(Color.FromRgb(220, 220, 225));
     private static readonly IBrush DebugDim = new ImmutableSolidColorBrush(Color.FromRgb(130, 130, 140));
+
+    private static readonly IBrush SprayBrush = new ImmutableSolidColorBrush(Color.FromRgb(215, 225, 240));
+    private static readonly IBrush RainShade = new ImmutableSolidColorBrush(Color.FromArgb(50, 10, 18, 35));
+    private static readonly IPen RainPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(110, 200, 220, 250)), 1.2);
+    private double _rain; // how heavy the rain on the screen is, 0..1
+    private double _rainTime;
+
+    /// <summary>Spray thrown up behind the cars on a wet track.</summary>
+    private void DrawSpray(DrawingContext ctx, Rect view, bool upper)
+    {
+        var race = _race!;
+        var wet = race.Weather.Wetness;
+        if (wet < 0.15) return;
+        foreach (var car in race.Cars)
+        {
+            var speed = car.Velocity.Length;
+            if (speed < 15 || car.InPitLane || race.Track.OnBridge(car.TrackS) != upper) continue;
+            var tail = car.WakeOrigin;
+            if (!view.Contains(new Point(tail.X, tail.Y))) continue;
+            var strength = wet * Math.Min(1, (speed - 15) / 45);
+            for (var i = 0; i < 5; i++)
+            {
+                var back = 0.5 + i * 2.4 * (0.5 + 0.5 * strength) + 0.5 * Math.Sin(race.Time * 23 + i * 2.1 + car.Number);
+                var side = 0.35 * Math.Sin(race.Time * 17 + i * 3.7 + car.Number * 1.3);
+                var at = tail + car.WakeDirection * back + car.WakeDirection.Perp * side;
+                using (ctx.PushOpacity(0.32 * strength * (1 - i / 5.5)))
+                    ctx.DrawEllipse(SprayBrush, null, new Point(at.X, at.Y), 0.9 + 0.45 * i, 0.9 + 0.45 * i);
+            }
+        }
+    }
+
+    /// <summary>Rain over the picture, under the HUD: it comes and goes within a few seconds.</summary>
+    private void DrawRain(DrawingContext ctx, double w, double h)
+    {
+        var race = _race!;
+        var dt = Math.Clamp(race.Time - _rainTime, 0, 0.1); // stands still while paused
+        if (race.Time - _rainTime is > 1 or < 0) _rain = race.Weather.Raining ? 1 : 0; // a new session
+        _rainTime = race.Time;
+        _rain = MathUtil.MoveTowards(_rain, race.Weather.Raining ? 1 : 0, dt / 5);
+        if (_rain <= 0) return;
+        using (ctx.PushOpacity(_rain)) ctx.FillRectangle(RainShade, new Rect(0, 0, w, h));
+        var drops = (int)(170 * _rain);
+        for (var i = 0; i < drops; i++)
+        {
+            // Every drop has its own speed, and falls again and again, each time somewhere else.
+            var fallen = Scatter(i) + race.Time * (900 + 500 * Scatter(i + 0.5)) / (h + 60);
+            var round = Math.Floor(fallen);
+            var y = (fallen - round) * (h + 60) - 30;
+            var x = Scatter(i * 7.1 + round % 1000 * 3.3) * (w + 40);
+            ctx.DrawLine(RainPen, new Point(x, y), new Point(x - 4, y + 20));
+        }
+    }
+
+    /// <summary>A number 0..1 that looks random but is always the same for the same <paramref name="n"/>.</summary>
+    private static double Scatter(double n)
+    {
+        var v = Math.Sin(n * 12.9898 + 4.1) * 43758.5453;
+        return v - Math.Floor(v);
+    }
 
     private const int WakeSlices = 10, WakeLayers = 4;
     private static readonly IBrush WakeBrush = new ImmutableSolidColorBrush(Color.FromRgb(70, 220, 255));
@@ -814,6 +880,7 @@ public sealed class RaceCanvas : Control
         public static readonly ImmutableSolidColorBrush Green = new ImmutableSolidColorBrush(Color.FromRgb(70, 220, 90));
         public static readonly ImmutableSolidColorBrush Orange = new ImmutableSolidColorBrush(Color.FromRgb(255, 150, 30));
         public static readonly ImmutableSolidColorBrush Cyan = new ImmutableSolidColorBrush(Color.FromRgb(80, 210, 255));
+        public static readonly ImmutableSolidColorBrush Blue = new ImmutableSolidColorBrush(Color.FromRgb(90, 155, 255));
         public static readonly ImmutableSolidColorBrush Purple = new ImmutableSolidColorBrush(Color.FromRgb(190, 110, 255));
         public static readonly ImmutableSolidColorBrush BarBg = new ImmutableSolidColorBrush(Color.FromArgb(120, 255, 255, 255));
         public static readonly ImmutableSolidColorBrush Highlight = new ImmutableSolidColorBrush(Color.FromArgb(110, 230, 30, 30));
@@ -838,8 +905,8 @@ public sealed class RaceCanvas : Control
         return new Size(ft.Width, ft.Height);
     }
 
-    private static IBrush CompoundBrush(TyreCompound c) => c == TyreCompound.Soft ? Hud.Red : Hud.White;
-    private static string CompoundLetter(TyreCompound c) => c == TyreCompound.Soft ? "S" : "H";
+    private static IBrush CompoundBrush(TyreCompound c) => c switch { TyreCompound.Soft => Hud.Red, TyreCompound.Hard => Hud.White, _ => Hud.Blue };
+    private static string CompoundLetter(TyreCompound c) => Physics.CompoundName(c)[..1];
 
     private void DrawHud(DrawingContext ctx, double w, double h)
     {
@@ -847,7 +914,7 @@ public sealed class RaceCanvas : Control
         var p = race.Player;
 
         // ---- Top-left: position / laps / times
-        ctx.FillRectangle(Hud.Panel, new Rect(12, 12, 250, 172), 8);
+        ctx.FillRectangle(Hud.Panel, new Rect(12, 12, 250, 194), 8);
         var pos = race.PositionOf(p);
         Text(ctx, "POS", 24, 20, 12, Hud.Grey, true);
         Text(ctx, $"{pos}/{race.Cars.Count}", 24, 34, 34, Hud.White, true);
@@ -889,6 +956,15 @@ public sealed class RaceCanvas : Control
         var record = race.TrackRecord;
         Text(ctx, double.IsNaN(record) ? "--" : MathUtil.FormatTime(record), 90, 150, 13, Hud.Purple, true);
         Text(ctx, race.Track.Definition.Name, 250, 150, 11, Hud.Grey, false, TextAlign.Right);
+
+        // Water on the track, and where it is going
+        var weather = race.Weather;
+        var wet = weather.Wetness;
+        Text(ctx, "Track", 24, 172, 13, Hud.Grey);
+        DrawBar(ctx, 90, 176, 60, wet, Hud.Blue);
+        var trackText = wet <= 0 ? "DRY" : wet >= 1 ? "WET" : $"{wet * 100:0}% wet";
+        Text(ctx, trackText + (weather.Raining && wet < 1 ? " ▲" : !weather.Raining && wet > 0 ? " ▼" : ""), 250, 173, 12,
+            wet > 0 || weather.Raining ? Hud.Blue : Hud.White, true, TextAlign.Right);
 
         DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
@@ -985,7 +1061,7 @@ public sealed class RaceCanvas : Control
         }
     }
 
-    /// <summary>Practice / qualifying: position by best lap, with the time and where each car is.</summary>
+    /// <summary>Practice / qualifying: position by best lap, with the time, the tyres and where each car is.</summary>
     private void DrawSessionTimes(DrawingContext ctx, double x, double width, double rowH)
     {
         var race = _race!;
@@ -1006,6 +1082,7 @@ public sealed class RaceCanvas : Control
                 : !c.LapValid ? ("OUT", Hud.Grey)
                 : ("", Hud.Grey);
             Text(ctx, tag, x + 116, y + 1, 11, tagBrush, true);
+            Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true); // same column as in the race
             var best = c.BestLap;
             Text(ctx, double.IsNaN(best) ? "no time" : MathUtil.FormatTime(best), x + width - 12, y, 12,
                 double.IsNaN(best) ? Hud.Grey : best <= fastest ? Hud.Purple : Hud.White, !double.IsNaN(best) && best <= fastest, TextAlign.Right);
@@ -1087,7 +1164,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, "TYRES", 24, y, 12, Hud.Grey, true);
         var life = 1 - p.TyreWear;
         DrawBar(ctx, 80, y + 3, 100, life, life < 0.3 ? Hud.Red : life < 0.55 ? Hud.Yellow : Hud.Green);
-        Text(ctx, $"{(p.Compound == TyreCompound.Soft ? "SOFT" : "HARD")} {life * 100:0}%", 290, y, 11, CompoundBrush(p.Compound), true, TextAlign.Right);
+        Text(ctx, $"{Physics.CompoundName(p.Compound)} {life * 100:0}%", 290, y, 11, CompoundBrush(p.Compound), true, TextAlign.Right);
 
         // Tyre temperature: the two marks are the window with full grip
         y += 20;
@@ -1134,7 +1211,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, pitText, 24, y, 12, pitBrush, true);
         y += 20;
         Text(ctx, "Next tyres [T]:", 24, y, 12, Hud.Grey);
-        Text(ctx, p.KeepTyres ? "NONE" : p.NextCompound == TyreCompound.Soft ? "SOFT" : "HARD", 130, y, 12,
+        Text(ctx, p.KeepTyres ? "NONE" : Physics.CompoundName(p.NextCompound), 130, y, 12,
             p.KeepTyres ? Hud.Orange : CompoundBrush(p.NextCompound), true);
         Text(ctx, $"stops {p.PitStops}", 290, y, 11, Hud.Grey, false, TextAlign.Right);
 
@@ -1340,7 +1417,7 @@ public sealed class RaceCanvas : Control
         var tyreT = p.PitChangeTyres ? Math.Clamp((p.PitTimer - p.CrewDelay) / Physics.TyreChangeTime, 0, 1) : 1;
         Text(ctx, "TYRES", x + 16, y + 12, 12, Hud.Grey, true);
         DrawBar(ctx, x + 80, y + 15, 220, tyreT, tyreT >= 1 ? Hud.Green : Hud.White);
-        Text(ctx, !p.PitChangeTyres ? "NO CHANGE" : tyreT >= 1 ? $"{(p.NextCompound == TyreCompound.Soft ? "SOFT" : "HARD")} ON" : $"{(1 - tyreT) * Physics.TyreChangeTime:0.0}s",
+        Text(ctx, !p.PitChangeTyres ? "NO CHANGE" : tyreT >= 1 ? $"{Physics.CompoundName(p.NextCompound)} ON" : $"{(1 - tyreT) * Physics.TyreChangeTime:0.0}s",
             x + width - 16, y + 12, 12, tyreT >= 1 ? Hud.Green : Hud.White, true, TextAlign.Right);
 
         // Fuel, with a marker at the fuel needed to finish
