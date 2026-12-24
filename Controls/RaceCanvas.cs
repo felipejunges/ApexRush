@@ -443,7 +443,7 @@ public sealed class RaceCanvas : Control
         Minus(d.Rolling, "rolling resistance & drag");
 
         // State that matters
-        L($"grip {p.Grip * 100:0}%  corner load {d.Lat:0.0}/{d.MaxLat:0.0} m/s²  tyres {(1 - p.TyreWear) * 100:0}%  fuel {p.Fuel * 100:0}%  damage {p.Damage * 100:0}%",
+        L($"grip {p.Grip * 100:0}%  corner load {d.Lat:0.0}/{d.MaxLat:0.0} m/s²  tyres {(1 - p.TyreWear) * 100:0}% {p.TyreTemp:0}°C (grip {Pct(Physics.TemperatureGripFactor(p.TyreTemp))})  fuel {p.Fuel * 100:0}%  damage {p.Damage * 100:0}%",
             d.Lat >= d.MaxLat - 0.05 ? DebugMinus : DebugDim);
         L($"gear {p.Gear} {p.Rpm:0} rpm  KERS M{p.KersMode} batt {p.KersBattery * 100:0}%{(p.KersDeploying ? " DEPLOY" : p.KersCharging ? " CHARGE" : "")}  DRS {(p.DrsOpen ? "OPEN" : p.DrsAllowed ? "allowed" : "-")}",
             DebugDim);
@@ -1022,8 +1022,8 @@ public sealed class RaceCanvas : Control
     {
         var race = _race!;
         var p = race.Player;
-        var top = h - 332;
-        ctx.FillRectangle(Hud.Panel, new Rect(12, top, 290, 320), 8);
+        var top = h - 352;
+        ctx.FillRectangle(Hud.Panel, new Rect(12, top, 290, 340), 8);
 
         var speedBrush = !_showCornerHints ? Hud.White : race.PlayerAdvice.Level switch
         {
@@ -1088,6 +1088,16 @@ public sealed class RaceCanvas : Control
         var life = 1 - p.TyreWear;
         DrawBar(ctx, 80, y + 3, 100, life, life < 0.3 ? Hud.Red : life < 0.55 ? Hud.Yellow : Hud.Green);
         Text(ctx, $"{(p.Compound == TyreCompound.Soft ? "SOFT" : "HARD")} {life * 100:0}%", 290, y, 11, CompoundBrush(p.Compound), true, TextAlign.Right);
+
+        // Tyre temperature: the two marks are the window with full grip
+        y += 20;
+        var (tempText, tempBrush) = p.TyresCold ? ("COLD", Hud.Cyan) : p.TyresHot ? ("HOT", Hud.Red) : ("OK", Hud.Green);
+        static double TempShare(double temp) => (temp - Physics.TyreAmbientTemp) / (Physics.TyreMaxTemp - Physics.TyreAmbientTemp);
+        Text(ctx, "TEMP", 24, y, 12, Hud.Grey, true);
+        DrawBar(ctx, 80, y + 3, 100, TempShare(p.TyreTemp), tempBrush);
+        foreach (var mark in new[] { Physics.TyreIdealMin, Physics.TyreIdealMax })
+            ctx.FillRectangle(Hud.White, new Rect(79.5 + 100 * TempShare(mark), y + 1, 1.5, 14));
+        Text(ctx, $"{p.TyreTemp:0}°C {tempText}", 290, y, 11, tempBrush, true, TextAlign.Right);
         y += 18;
         Text(ctx, $"Grip {p.Grip * 100:0}%{(p.Sliding ? "  SLIDING!" : "")}{(p.OffTrack ? "  OFF TRACK" : "")}", 80, y, 11,
             p.Sliding || p.OffTrack ? Hud.Red : Hud.Grey);

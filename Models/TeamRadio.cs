@@ -132,6 +132,10 @@ public sealed class TeamRadio
         else if (p.Damage >= 0.25 && !p.PitRequested)
             Say(p.Damage >= 0.5 ? RadioLevel.Necessary : RadioLevel.Normal, "damage",
                 $"The car is damaged, about {p.Damage * Physics.DamageTopSpeedLoss * Physics.TopSpeed * 3.6:0} km/h down. Repairs take {p.Damage * Physics.FullRepairTime:0} s.", 90);
+        if (p.TyreTemp > Physics.TyreIdealMax + 5)
+            Say(RadioLevel.Normal, "tyresHot", $"Your tyres are overheating. Ease off in the corners, and don't lock the brakes.", 60);
+        else if (p.TyreTemp < Physics.TyreIdealMin - 15 && !p.Finished)
+            Say(RadioLevel.Normal, "tyresCold", $"Your tyres are cold. Brake early until they warm up.", 90);
         if (p.PitRequested) return; // already coming in
         if (p.TyreWear > 0.8) Say(RadioLevel.Necessary, "tyresGone", $"Your tyres are finished. Box as soon as you can.", 90);
         else if (p.TyreWear > 0.6) Say(RadioLevel.Normal, "tyres", $"Your tyres are going off. Brake earlier, and think about a stop.", 100);

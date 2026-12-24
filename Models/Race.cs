@@ -248,6 +248,7 @@ public sealed class Race
         car.Speed = 2;
         car.LapValid = false;
         car.RunCrossings = 0;
+        car.TyreTemp = Physics.TyreColdTemp;
         if (car.Ai == null)
         {
             Message("Out lap - your first flying lap starts at the line", Color.FromRgb(255, 220, 80), 3);
@@ -256,8 +257,7 @@ public sealed class Race
 
         var quali = Settings.Session == SessionType.Qualifying;
         car.RunPlannedLaps = quali ? 1 + _rnd.Next(3) : 2 + _rnd.Next(5); // flying laps
-        car.Compound = quali || _rnd.NextDouble() < 0.6 ? TyreCompound.Soft : TyreCompound.Hard;
-        car.TyreWear = 0;
+        car.FitNewTyres(quali || _rnd.NextDouble() < 0.6 ? TyreCompound.Soft : TyreCompound.Hard);
         // Fuel for the out lap, the flying laps and the in lap, plus a margin (a bit more in practice).
         var runFuel = (car.RunPlannedLaps + 2.5) * Track.Length / Physics.FullTankRange * 0.95 + 0.02;
         car.Fuel = Math.Min(1, quali ? runFuel : runFuel * (1.1 + _rnd.NextDouble() * 0.2));
@@ -1247,11 +1247,7 @@ public sealed class Race
 
         if (car.PitTimer < car.PitDuration) return;
 
-        if (car.PitChangeTyres)
-        {
-            car.Compound = car.NextCompound;
-            car.TyreWear = 0;
-        }
+        if (car.PitChangeTyres) car.FitNewTyres(car.NextCompound);
 
         car.Fuel = Math.Max(car.Fuel, car.PitRefuelTarget);
         car.PitRequested = false;

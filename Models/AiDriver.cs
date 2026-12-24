@@ -406,6 +406,8 @@ public sealed class AiDriver
         // --- Speed planning ---
         var vsc = race.VscLimited(car);
         var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise) * (1 + 0.02 * chase)) * (vsc || beingPassed ? Physics.VscCornerFactor : passingQueue ? Physics.VscPassCornerFactor : 1);
+        // Overheating tyres: take the corners a little below the limit until they have cooled down.
+        if (car.TyresHot) maxLat *= 1 - 0.1 * Math.Min(1, (car.TyreTemp - Physics.TyreIdealMax) / 10);
         var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise) * (1 + 0.05 * chase)) * 0.85 * car.WheelBrakeFactor;
         var liftDist = v * Physics.AiLiftWindow;
         var brakeDist = v * v / (2 * decel) + 20 + liftDist;

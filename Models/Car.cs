@@ -443,6 +443,34 @@ public static class Physics
     /// <summary>How much grip is left for a given wear (0 = new, 1 = destroyed).</summary>
     public static double WearGripFactor(double wear) => 1 - 0.45 * Math.Pow(Math.Clamp(wear, 0, 1), 1.5);
 
+    // Tyre temperature (°C, one value for all four tyres). It settles towards a temperature set by how hard the tyres work
+    // (Car.UpdateTyreTemperature); sliding and locked brakes heat them directly.
+    /// <summary>Full grip between these two: colder or hotter tyres lose grip.</summary>
+    public const double TyreIdealMin = 80, TyreIdealMax = 105;
+    /// <summary>All cars start the race with tyres at this temperature...</summary>
+    public const double TyreStartTemp = 92;
+    /// <summary>...but new tyres from the pits are cold.</summary>
+    public const double TyreColdTemp = 40;
+    public const double TyreAmbientTemp = 25, TyreMaxTemp = 140;
+    /// <summary>What a tyre settles at above the ambient: rolling fast, plus cornering on the limit, plus full braking.</summary>
+    public const double TyreRollingHeat = 45, TyreCornerHeat = 50, TyreBrakeHeat = 32;
+    /// <summary>The heat above needs this speed for its full effect (m/s).</summary>
+    public const double TyreHeatSpeed = 40;
+    /// <summary>Time a soft tyre needs for about two thirds of a temperature change at speed (s); hard tyres are slower.
+    /// Warming up takes longer than cooling down, which happens on the straights.</summary>
+    public const double TyreWarmTime = 36, TyreCoolTime = 18;
+    public const double HardTyreWarmFactor = 0.7;
+    /// <summary>Asking for more than the grip heats the tyres: °C/s for each m/s² too much, up to a limit (m/s²).</summary>
+    public const double TyreSlideHeat = 1.5, TyreMaxSlide = 4;
+    /// <summary>Locked wheels under strong braking (°C/s).</summary>
+    public const double TyreLockUpHeat = 8;
+
+    /// <summary>Grip left at a tyre temperature: 1 in the ideal window, about 0.86 fresh from the pits.</summary>
+    public static double TemperatureGripFactor(double temp) =>
+        temp < TyreIdealMin ? Math.Max(0.8, 1 - 0.14 * (TyreIdealMin - temp) / (TyreIdealMin - TyreColdTemp))
+        : temp > TyreIdealMax ? Math.Max(0.8, 1 - 0.15 * (temp - TyreIdealMax) / 25)
+        : 1;
+
     /// <summary>Yaw rate produced by steering input <paramref name="steer"/> at <paramref name="speed"/>, before grip limits.</summary>
     public static double YawPerSteer(double speed)
     {
@@ -589,6 +617,34 @@ public sealed class Car
     // Consumables
     public double Fuel { get; set; } = 1.0;
     public double TyreWear { get; set; }
+
+    /// <summary>Temperature of the tyres (°C).</summary>
+    public double TyreTemp { get; set; } = Physics.TyreStartTemp;
+
+    public bool TyresCold => TyreTemp < Physics.TyreIdealMin;
+    public bool TyresHot => TyreTemp > Physics.TyreIdealMax;
+
+    /// <summary>A new set, straight from the rack: no wear, but cold.</summary>
+    public void FitNewTyres(TyreCompound compound)
+    {
+        Compound = compound;
+        TyreWear = 0;
+        TyreTemp = Physics.TyreColdTemp;
+    }
+
+    /// <summary>
+    /// The tyres settle towards a temperature given by the speed, the cornering load (0..1 of the grip) and the brakes.
+    /// Sliding (<paramref name="excess"/>, m/s² beyond the grip) and locked wheels heat them on top of that.
+    /// </summary>
+    private void UpdateTyreTemperature(double dt, double load, double brake, double excess, bool locked)
+    {
+        var rolling = Math.Min(1, Speed / Physics.TyreHeatSpeed);
+        var settle = Physics.TyreAmbientTemp + rolling * (Physics.TyreRollingHeat + Physics.TyreCornerHeat * load + Physics.TyreBrakeHeat * brake);
+        var rate = (0.25 + 0.75 * rolling) / (settle > TyreTemp ? Physics.TyreWarmTime : Physics.TyreCoolTime);
+        var heat = (settle - TyreTemp) * rate + Physics.TyreSlideHeat * Math.Min(Physics.TyreMaxSlide, excess) + (locked ? Physics.TyreLockUpHeat : 0);
+        if (Compound == TyreCompound.Hard) heat *= Physics.HardTyreWarmFactor;
+        TyreTemp = Math.Clamp(TyreTemp + heat * dt, Physics.TyreAmbientTemp, Physics.TyreMaxTemp);
+    }
 
     /// <summary>Damage from contact with other cars (0..1): costs top speed and pull until repaired in the pits.</summary>
     public double Damage { get; set; }
@@ -871,7 +927,7 @@ public sealed class Car
     public readonly List<SkidMark> SkidMarks = new();
     private Vec2? _lastSkid;
 
-    public double Grip => Physics.CompoundGrip(Compound) * Physics.WearGripFactor(TyreWear);
+    public double Grip => Physics.CompoundGrip(Compound) * Physics.WearGripFactor(TyreWear) * Physics.TemperatureGripFactor(TyreTemp);
 
     /// <summary>What shaped the car's speed in the last physics step (for the debug overlay).</summary>
     public sealed class SpeedBreakdown
@@ -905,6 +961,7 @@ public sealed class Car
             SteerAngle = 0;
             DrsOpen = false;
             KersDeploying = KersCharging = KersCoastHarvesting = false;
+            UpdateTyreTemperature(dt, 0, 0, 0, false); // standing still: they cool down
             UpdateGearbox(dt);
             return;
         }
@@ -1061,10 +1118,13 @@ public sealed class Car
         Position += Forward * dist + Knock * dt;
         UpdateGearbox(dt);
 
+        var locked = brake > Physics.LockUpBrake && Speed > 30 && !OffTrack;
+        UpdateTyreTemperature(dt, lat / maxLat, brake, SlideAmount, locked);
+
         // Wear & fuel (not consumed on the cool-down lap)
         if (Finished) return;
         var lateralLoad = lat / Physics.BaseGrip;
-        var lockUp = brake > Physics.LockUpBrake && Speed > 30 && !OffTrack ? Physics.LockUpWear : 0;
+        var lockUp = locked ? Physics.LockUpWear : 0;
         TyreWear = Math.Min(1, TyreWear + dist * Physics.CompoundWear(Compound) * (0.55 + 0.9 * lateralLoad + (OffTrack ? 0.8 : 0) + lockUp));
         if (Fuel > 0)
             Fuel = Math.Max(0, Fuel - dist / Physics.FullTankRange * (0.3 + 0.6 * throttle));
