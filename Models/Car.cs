@@ -69,14 +69,19 @@ public static class Physics
     /// <summary>DRS open: less drag, +10% top speed and pull.</summary>
     public const double DrsSpeedFactor = 1.10;
 
-    // Slipstream: following closely behind another car raises the top speed a little.
-    /// <summary>Extra top speed at full tow (DRS is +10%).</summary>
-    public const double SlipstreamTop = 0.03;
-    /// <summary>Tow fades out with distance behind the car ahead (m).</summary>
-    public const double SlipstreamRange = 30;
-    /// <summary>Tow fades out as you move sideways out of the wake (m).</summary>
-    public const double SlipstreamWidth = 3.5;
-    /// <summary>No useful tow below this speed (m/s, ~110 km/h).</summary>
+    // Slipstream: every fast car drags a cone of disturbed air behind it (Car.WakeAt). A car with its nose
+    // in that cone gets a higher top speed.
+    /// <summary>Extra top speed at full tow: nose on the gearbox, dead centre, at top speed (DRS is +10%).</summary>
+    public const double SlipstreamTop = 0.04;
+    /// <summary>Length of the cone behind a car at top speed (m); it is half as long at <see cref="SlipstreamMinSpeed"/>.</summary>
+    public const double SlipstreamRange = 35;
+    /// <summary>Half the width of the cone right behind the car (m)...</summary>
+    public const double SlipstreamNearWidth = 2;
+    /// <summary>...and at its far end (m).</summary>
+    public const double SlipstreamFarWidth = 5;
+    /// <summary>The tail and the nose of a car, from its centre (m).</summary>
+    public const double CarTail = 2.2, CarNose = 2.6;
+    /// <summary>No useful tow at or below this speed (m/s, ~110 km/h); it grows from here to the top speed.</summary>
     public const double SlipstreamMinSpeed = 30;
 
     // Blue flags
@@ -613,6 +618,35 @@ public sealed class Car
 
     /// <summary>Slipstream strength 0..1 from the car ahead (set by the race each step).</summary>
     public double Slipstream { get; set; }
+
+    /// <summary>How strong this car's own wake is, 0..1: it grows with its speed. None in the pit lane.</summary>
+    public double WakeStrength => InPitLane ? 0 : Math.Clamp(
+        (Velocity.Length - Physics.SlipstreamMinSpeed) / (Physics.TopSpeed - Physics.SlipstreamMinSpeed), 0, 1);
+
+    /// <summary>Length of the wake cone behind this car (m).</summary>
+    public double WakeLength => Physics.SlipstreamRange * (0.5 + 0.5 * WakeStrength);
+
+    /// <summary>The tip of the wake cone: the tail of the car.</summary>
+    public Vec2 WakeOrigin => Position - Forward * Physics.CarTail;
+
+    /// <summary>The way the wake trails: away from where the car is going.</summary>
+    public Vec2 WakeDirection => -Velocity.Normalized();
+
+    /// <summary>
+    /// The tow this car gives at a point, 0..1: the faster the car, the closer the point is behind it and the
+    /// nearer to the middle of the cone, the more. 0 outside the cone.
+    /// </summary>
+    public double WakeAt(Vec2 point)
+    {
+        var strength = WakeStrength;
+        if (strength <= 0) return 0;
+        var offset = point - WakeOrigin;
+        var back = Vec2.Dot(offset, WakeDirection) / WakeLength; // 0 at the tail, 1 at the end of the cone
+        if (back is < 0 or >= 1) return 0;
+        var halfWidth = Physics.SlipstreamNearWidth + (Physics.SlipstreamFarWidth - Physics.SlipstreamNearWidth) * back;
+        var side = Math.Abs(Vec2.Cross(offset, WakeDirection)) / halfWidth;
+        return side >= 1 ? 0 : strength * (1 - back) * (1 - side);
+    }
 
     // KERS
     public double KersBattery { get; set; } = 1.0;

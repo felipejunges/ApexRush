@@ -57,6 +57,9 @@ public partial class MenuViewModel : ViewModelBase
         set => RadioSettings.Voice = value;
     }
 
+    /// <summary>The project version (Version in ApexRush.csproj), shown next to the title.</summary>
+    public static string VersionText { get; } = $"v{typeof(MenuViewModel).Assembly.GetName().Version?.ToString(3)}";
+
     public string RadioHint => Audio.RadioVoice.Available
         ? "+ and - change how much the engineer talks while driving."
         : "+ and - change how much the engineer talks while driving. No voice found on this computer (Flite or eSpeak NG): the radio is text only.";

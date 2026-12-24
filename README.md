@@ -16,7 +16,7 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 - **Pit stops:** your crew comes out when you request the stop and needs 10 seconds to get ready. If you forget, it only starts when you drive into the pit lane. Change tyres, add fuel and repair damage. Set the tyres and fuel while driving; once they are done, accelerate to skip the rest of the repairs. The pit lane has a speed limiter.
 - **DRS:** in the DRS zone you can open the rear wing for extra top speed, if you were close enough to the car ahead at the detection line. Braking closes it.
 - **KERS / energy:** harvest energy under braking and deploy it for a power boost, in several modes.
-- **Slipstream:** following closely gives you a tow on the straights.
+- **Slipstream:** every fast car leaves a cone of disturbed air behind it. The faster it goes, the closer you are and the better you line up behind it, the bigger the tow. F3 shows the cones.
 - **Blue flags:** backmarkers let the leaders through (not under the Virtual Safety Car).
 - **Damage:** contact with cars and walls costs top speed and acceleration until it is repaired in the pits.
 - **Ghost car:** race a see-through copy of your fastest lap, with the live gap to it: the best of all times or of this session only. The menu sets it for practice and qualifying.

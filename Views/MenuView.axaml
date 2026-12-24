@@ -36,6 +36,7 @@
             <StackPanel Orientation="Horizontal" Spacing="14">
                 <TextBlock Classes="h1" Text="APEX RUSH"/>
                 <TextBlock Text="top-down racing championship" Foreground="#8A8F9C" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
+                <TextBlock Text="{x:Static vm:MenuViewModel.VersionText}" Foreground="#E8C547" FontWeight="Bold" VerticalAlignment="Bottom" Margin="0,0,0,6"/>
             </StackPanel>
         </DockPanel>
 

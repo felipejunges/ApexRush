@@ -659,27 +659,24 @@ public sealed class Race
     }
 
     /// <summary>
-    /// How much tow a car gets from the cars ahead: strongest right behind and in line,
-    /// fading to nothing at <see cref="Physics.SlipstreamRange"/> metres back or
-    /// <see cref="Physics.SlipstreamWidth"/> metres to the side.
+    /// How much tow a car gets: the strongest wake cone its nose is in (<see cref="Car.WakeAt"/>).
+    /// Only from cars going the same way, on the same level of a bridge.
     /// </summary>
     private double SlipstreamTarget(Car car)
     {
         if (car.InPitLane || car.OffTrack || car.Speed < Physics.SlipstreamMinSpeed) return 0;
+        var nose = car.Position + car.Forward * Physics.CarNose;
         var best = 0.0;
         foreach (var other in Cars)
         {
-            if (other == car || other.InPitLane || other.Speed < Physics.SlipstreamMinSpeed) continue;
-            var gap = Track.SignedDelta(other.TrackS, car.TrackS);
-            if (gap < 3 || gap > Physics.SlipstreamRange) continue;
+            if (other == car) continue;
+            var tow = other.WakeAt(nose);
+            if (tow <= best || Vec2.Dot(car.Forward, other.WakeDirection) > -0.7) continue;
             if (Track.HasBridge && Track.OnBridge(car.TrackS) != Track.OnBridge(other.TrackS)) continue;
-            var side = Math.Abs(other.Lateral - car.Lateral);
-            if (side >= Physics.SlipstreamWidth) continue;
-            var strength = (1 - gap / Physics.SlipstreamRange) * (1 - side / Physics.SlipstreamWidth);
-            best = Math.Max(best, strength);
+            best = tow;
         }
 
-        return Math.Min(1, best * 1.4); // full tow within the closest ~third of the range
+        return best;
     }
 
     /// <summary>

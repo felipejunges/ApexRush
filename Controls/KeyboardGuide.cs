@@ -72,7 +72,7 @@ public static class KeyboardGuide
             ["PgDn"] = new(Group.View, "Zoom out", "Zoom out", "Zoom -"),
             ["F1"] = new(Group.View, "This guide", "Show this keyboard guide (pauses the game)", "Help"),
             ["M"] = new(Group.View, "Sound", "Car sounds on / off (the radio voice has its own switch in the menu)", "Mute"),
-            ["F3"] = new(Group.View, "Debug", "Debug overlay: everything affecting your speed, next to the car"),
+            ["F3"] = new(Group.View, "Debug", "Debug overlay: everything affecting your speed, next to the car, and the slipstream cone of every car"),
             ["Esc"] = new(Group.View, "Pause", "Pause / resume (on the results screen: back to the menu)"),
             ["Q"] = new(Group.View, "Quit", "While paused: quit to the menu"),
             ["E"] = new(Group.View, "Skip", "Qualifying, while paused: skip to the end. Your best lap stands, the others finish the session"),

@@ -302,6 +302,7 @@ public sealed class RaceCanvas : Control
             foreach (var upper in new[] { false, true })
             {
                 DrawGhost(ctx, upper);
+                if (_debug) DrawWakeCones(ctx, view, upper);
                 foreach (var car in _race.Cars.OrderBy(c => c.IsPlayer ? 1 : 0))
                 {
                     if ((!car.InPitLane && track.OnBridge(car.TrackS)) != upper) continue;
@@ -329,6 +330,63 @@ public sealed class RaceCanvas : Control
     private static readonly IBrush DebugMinus = new ImmutableSolidColorBrush(Color.FromRgb(255, 120, 110));
     private static readonly IBrush DebugText = new ImmutableSolidColorBrush(Color.FromRgb(220, 220, 225));
     private static readonly IBrush DebugDim = new ImmutableSolidColorBrush(Color.FromRgb(130, 130, 140));
+
+    private const int WakeSlices = 10, WakeLayers = 4;
+    private static readonly IBrush WakeBrush = new ImmutableSolidColorBrush(Color.FromRgb(70, 220, 255));
+    private static readonly IPen WakePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(150, 70, 220, 255)), 0.15);
+
+    /// <summary>
+    /// The wake cone in slices, from the tail (x = 0) to the end (x = 1): each slice fades with the distance, and
+    /// the narrower layers on top of each other make the middle the brightest, as in <see cref="Car.WakeAt"/>.
+    /// </summary>
+    private static readonly (Geometry Shape, double Opacity)[] WakeParts =
+        (from slice in Enumerable.Range(0, WakeSlices)
+            from layer in Enumerable.Range(1, WakeLayers)
+            select (WakePart((double)slice / WakeSlices, (slice + 1.0) / WakeSlices, (double)layer / WakeLayers),
+                0.22 * (1 - (slice + 0.5) / WakeSlices))).ToArray();
+
+    private static Geometry WakePart(double from, double to, double share)
+    {
+        double Half(double x) => share * (Physics.SlipstreamNearWidth + (Physics.SlipstreamFarWidth - Physics.SlipstreamNearWidth) * x);
+        var geo = new StreamGeometry();
+        using var g = geo.Open();
+        g.BeginFigure(new Point(from, -Half(from)), true);
+        g.LineTo(new Point(to, -Half(to)));
+        g.LineTo(new Point(to, Half(to)));
+        g.LineTo(new Point(from, Half(from)));
+        g.EndFigure(true);
+        return geo;
+    }
+
+    /// <summary>F3: the slipstream cone behind every car, brighter where it gives more tow.</summary>
+    private void DrawWakeCones(DrawingContext ctx, Rect view, bool upper)
+    {
+        var race = _race!;
+        var reach = view.Inflate(Physics.SlipstreamRange);
+        foreach (var car in race.Cars)
+        {
+            var strength = car.WakeStrength;
+            if (strength <= 0 || race.Track.OnBridge(car.TrackS) != upper) continue;
+            var tail = car.WakeOrigin;
+            if (!reach.Contains(new Point(tail.X, tail.Y))) continue;
+
+            var place = Matrix.CreateRotation(car.WakeDirection.Angle) * Matrix.CreateTranslation(tail.X, tail.Y);
+            using (ctx.PushTransform(Matrix.CreateScale(car.WakeLength, 1) * place))
+                foreach (var (shape, opacity) in WakeParts)
+                    using (ctx.PushOpacity(opacity * strength))
+                        ctx.DrawGeometry(WakeBrush, null, shape);
+
+            // The outline apart, so that the stretched cone does not stretch the pen.
+            var length = car.WakeLength;
+            const double near = Physics.SlipstreamNearWidth, far = Physics.SlipstreamFarWidth;
+            using (ctx.PushTransform(place))
+            {
+                ctx.DrawLine(WakePen, new Point(0, -near), new Point(length, -far));
+                ctx.DrawLine(WakePen, new Point(length, -far), new Point(length, far));
+                ctx.DrawLine(WakePen, new Point(length, far), new Point(0, near));
+            }
+        }
+    }
 
     /// <summary>F3: small print next to the player's car with everything that shapes its speed this instant.</summary>
     private void DrawSpeedDebug(DrawingContext ctx, Matrix world)
