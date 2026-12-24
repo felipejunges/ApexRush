@@ -453,12 +453,12 @@ public static class Physics
     public const double TyreColdTemp = 40;
     public const double TyreAmbientTemp = 25, TyreMaxTemp = 140;
     /// <summary>What a tyre settles at above the ambient: rolling fast, plus cornering on the limit, plus full braking.</summary>
-    public const double TyreRollingHeat = 45, TyreCornerHeat = 50, TyreBrakeHeat = 32;
+    public const double TyreRollingHeat = 30, TyreCornerHeat = 84, TyreBrakeHeat = 45;
     /// <summary>The heat above needs this speed for its full effect (m/s).</summary>
     public const double TyreHeatSpeed = 40;
     /// <summary>Time a soft tyre needs for about two thirds of a temperature change at speed (s); hard tyres are slower.
     /// Warming up takes longer than cooling down, which happens on the straights.</summary>
-    public const double TyreWarmTime = 36, TyreCoolTime = 18;
+    public const double TyreWarmTime = 36, TyreCoolTime = 20;
     public const double HardTyreWarmFactor = 0.7;
     /// <summary>Asking for more than the grip heats the tyres: °C/s for each m/s² too much, up to a limit (m/s²).</summary>
     public const double TyreSlideHeat = 1.5, TyreMaxSlide = 4;
