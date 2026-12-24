@@ -474,6 +474,9 @@ public static class Physics
     public const double SlickWetHeat = 0.05;
     /// <summary>A wet tyre is made to run cool: on a dry track it makes this much more heat, and overheats.</summary>
     public const double WetTyreDryHeat = 1.6;
+    /// <summary>Water thrown up by the wheels cools a hot tyre while it rolls without cornering, so mostly on the straights:
+    /// °C/s for each degree above <see cref="TyreIdealMin"/>, on a soaked track. It never cools a tyre below that.</summary>
+    public const double WaterCooling = 0.12;
     /// <summary>Grip of a tyre at the ambient temperature. A slick on a soaked track gets close to this.</summary>
     public const double FrozenTyreGrip = 0.55;
 
@@ -658,7 +661,7 @@ public sealed class Car
     /// <summary>
     /// The tyres settle towards a temperature given by the speed, the cornering load (0..1 of the grip) and the brakes.
     /// Sliding (<paramref name="excess"/>, m/s² beyond the grip) and locked wheels heat them on top of that. How much of that
-    /// heat they really get depends on the tyre and the water on the track.
+    /// heat they really get depends on the tyre and the water on the track, which also cools hot tyres on the straights.
     /// </summary>
     private void UpdateTyreTemperature(double dt, double load, double brake, double excess, bool locked)
     {
@@ -669,6 +672,7 @@ public sealed class Car
         var heat = (settle - TyreTemp) * rate +
                    made * (Physics.TyreSlideHeat * Math.Min(Physics.TyreMaxSlide, excess) + (locked ? Physics.TyreLockUpHeat : 0));
         if (Compound == TyreCompound.Hard) heat *= Physics.HardTyreWarmFactor;
+        heat -= Physics.WaterCooling * TrackWetness * rolling * (1 - Math.Min(1, load)) * Math.Max(0, TyreTemp - Physics.TyreIdealMin);
         TyreTemp = Math.Clamp(TyreTemp + heat * dt, Physics.TyreAmbientTemp, Physics.TyreMaxTemp);
     }
 

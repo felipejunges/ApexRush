@@ -309,6 +309,7 @@ public sealed class Race
     private void OnSessionLap(Car car)
     {
         car.LapsCompleted++;
+        if (car.InPitLane) car.StintStartLap++; // finished in the pit lane: not a lap of this stint, nor of the next one
         var lapTime = Time - car.LapStartTime;
         if (car.LapValid && !car.InPitLane)
         {
@@ -892,6 +893,7 @@ public sealed class Race
     private void OnLapCompleted(Car car)
     {
         car.LapsCompleted++;
+        if (car.InPitLane) car.StintStartLap++; // finished in the pit lane: not a lap of this stint, nor of the next one
         var lapTime = Time - car.LapStartTime;
         car.LastLap = lapTime;
         car.LapStartTime = Time;
@@ -1333,6 +1335,7 @@ public sealed class Race
         car.PitRequested = false;
         car.PitReleaseRequested = false;
         car.Pit = PitPhase.ToExit;
+        car.StintStartLap = car.LapsCompleted;
         car.Speed = 2;
         if (car.IsPlayer)
         {
