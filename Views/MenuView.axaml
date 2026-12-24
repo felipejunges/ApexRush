@@ -130,6 +130,14 @@
                                            IsVisible="{Binding IsTimeMode}" Margin="0,8,0,0"/>
                             </StackPanel>
 
+                            <TextBlock Classes="h2" Text="TYRE AND FUEL CONSUMPTION"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="consumption" Content="1x" IsChecked="{Binding IsConsumption1}"/>
+                                <RadioButton GroupName="consumption" Content="2x" IsChecked="{Binding IsConsumption2}"/>
+                                <RadioButton GroupName="consumption" Content="4x" IsChecked="{Binding IsConsumption4}"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding ConsumptionHint}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+
                             <StackPanel IsVisible="{Binding HasGhostOption}">
                             <TextBlock Classes="h2" Text="GHOST (PRACTICE / QUALIFYING)"/>
                             <StackPanel Orientation="Horizontal">

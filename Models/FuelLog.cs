@@ -37,20 +37,23 @@ public static class FuelLog
 
     private static Dictionary<string, FuelLogEntry> Entries => _entries ??= Load();
 
-    /// <summary>The saved clean laps for this track (empty if none, or if the track has changed since).</summary>
-    public static IReadOnlyList<double> Get(string track, double trackLength)
+    /// <summary>
+    /// The saved clean laps for this track (empty if none, or if the track has changed since), at the session's consumption
+    /// rate. On disk they are always at the full rate (4x), so laps from any setting can be used together.
+    /// </summary>
+    public static IReadOnlyList<double> Get(string track, double trackLength, double consumptionRate)
     {
         if (!Enabled || !Entries.TryGetValue(track, out var e) || Math.Abs(e.TrackLength - trackLength) > 1) return [];
-        return e.Laps.TakeLast(MaxLaps).ToList();
+        return e.Laps.TakeLast(MaxLaps).Select(used => used * consumptionRate).ToList();
     }
 
-    /// <summary>Adds a clean lap's consumption and saves.</summary>
-    public static void Add(string track, double trackLength, double used)
+    /// <summary>Adds a clean lap's consumption, driven at the given consumption rate, and saves.</summary>
+    public static void Add(string track, double trackLength, double used, double consumptionRate)
     {
         if (!Enabled || used <= 0) return;
         if (!Entries.TryGetValue(track, out var e) || Math.Abs(e.TrackLength - trackLength) > 1)
             Entries[track] = e = new FuelLogEntry { TrackLength = trackLength };
-        e.Laps.Add(used);
+        e.Laps.Add(used / consumptionRate);
         if (e.Laps.Count > MaxLaps) e.Laps.RemoveRange(0, e.Laps.Count - MaxLaps);
         Save();
         Changed?.Invoke(track);

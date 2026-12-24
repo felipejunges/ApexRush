@@ -1079,7 +1079,7 @@ public sealed class RaceCanvas : Control
         // Fuel
         y += 26;
         Text(ctx, "FUEL", 24, y, 12, Hud.Grey, true);
-        DrawBar(ctx, 80, y + 3, 100, p.Fuel, p.Fuel < 0.15 ? Hud.Red : Hud.Yellow);
+        DrawBar(ctx, 80, y + 3, 100, p.Fuel, p.Fuel < 0.15 * p.ConsumptionRate ? Hud.Red : Hud.Yellow);
         Text(ctx, $"{p.Fuel * 100:0}%", 290, y, 11, p.Fuel <= 0 ? Hud.Red : Hud.White, true, TextAlign.Right);
 
         // Tyres
@@ -1283,7 +1283,7 @@ public sealed class RaceCanvas : Control
             string? warn = null;
             if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow truck";
             else if (p.HasLostWheel) warn = "WHEEL LOST - box, or stop and press G for the tow truck!";
-            else if (p.Fuel < 0.06) warn = "LOW FUEL - box this lap!";
+            else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
             if (warn != null && (int)(race.Time * 2) % 2 == 0)

@@ -618,6 +618,9 @@ public sealed class Car
     public double Fuel { get; set; } = 1.0;
     public double TyreWear { get; set; }
 
+    /// <summary>Share of the full tyre wear and fuel use (<see cref="RaceSettings.Consumption"/>).</summary>
+    public double ConsumptionRate { get; set; } = 1;
+
     /// <summary>Temperature of the tyres (°C).</summary>
     public double TyreTemp { get; set; } = Physics.TyreStartTemp;
 
@@ -1084,7 +1087,7 @@ public sealed class Car
             dbg.SlideScrub = excess * 0.55;
             Sliding = excess > 1.5;
             SlideAmount = excess;
-            TyreWear += excess * Physics.CompoundWear(Compound) * Speed * dt * 0.35;
+            TyreWear += excess * Physics.CompoundWear(Compound) * ConsumptionRate * Speed * dt * 0.35;
             lat = maxLat;
         }
 
@@ -1125,9 +1128,9 @@ public sealed class Car
         if (Finished) return;
         var lateralLoad = lat / Physics.BaseGrip;
         var lockUp = locked ? Physics.LockUpWear : 0;
-        TyreWear = Math.Min(1, TyreWear + dist * Physics.CompoundWear(Compound) * (0.55 + 0.9 * lateralLoad + (OffTrack ? 0.8 : 0) + lockUp));
+        TyreWear = Math.Min(1, TyreWear + dist * Physics.CompoundWear(Compound) * ConsumptionRate * (0.55 + 0.9 * lateralLoad + (OffTrack ? 0.8 : 0) + lockUp));
         if (Fuel > 0)
-            Fuel = Math.Max(0, Fuel - dist / Physics.FullTankRange * (0.3 + 0.6 * throttle));
+            Fuel = Math.Max(0, Fuel - dist / Physics.FullTankRange * ConsumptionRate * (0.3 + 0.6 * throttle));
 
         // Skid marks
         if ((Sliding || brake > Physics.LockUpBrake && Speed > 30) && !OffTrack)

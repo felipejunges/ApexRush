@@ -72,6 +72,14 @@ public sealed record RaceSettings
     public bool ManualGearbox { get; init; }
     public VscSensitivity Vsc { get; init; } = VscSensitivity.Normal;
 
+    /// <summary>How fast the tyres wear and the fuel burns: 1x, 2x or 4x. 4x is the full rate of the constants in <see cref="Physics"/>.</summary>
+    public int Consumption { get; init; } = FullConsumption;
+
+    public const int FullConsumption = 4;
+
+    /// <summary>Share of the full wear and fuel rate (4x = 1).</summary>
+    public double ConsumptionRate => (double)Consumption / FullConsumption;
+
     /// <summary>Show the corner braking guide (braking zone on the track, target speed badge). H toggles it in the race.</summary>
     public bool BrakingGuide { get; init; } = true;
 
@@ -144,6 +152,7 @@ public sealed class Race
             }
 
             car.Entry = e;
+            car.ConsumptionRate = settings.ConsumptionRate;
             car.Number = g + 1;
             Cars.Add(car);
             if (IsOpenSession)
@@ -169,14 +178,17 @@ public sealed class Race
         else
         {
             foreach (var c in Cars.Where(c => !c.IsPlayer))
-                c.Fuel = Math.Clamp(EstimateRemainingDistance(c) / Physics.FullTankRange * 1.06 + 0.02, 0.1, 1);
+                c.Fuel = Math.Clamp(EstimateRemainingDistance(c) / FullTankRange * 1.06 + 0.02, 0.1, 1);
         }
 
         Standings = Cars.ToList();
         Ghost = new GhostRecorder(Track) { Source = IsOpenSession ? settings.Ghost : GhostSource.None };
         Radio = new TeamRadio(this);
-        Player.FuelLapHistory.AddRange(FuelLog.Get(Track.Definition.Name, Track.Length));
+        Player.FuelLapHistory.AddRange(FuelLog.Get(Track.Definition.Name, Track.Length, settings.ConsumptionRate));
     }
+
+    /// <summary>Distance (m) a full tank lasts at average consumption in this session.</summary>
+    public double FullTankRange => Physics.FullTankRange / Settings.ConsumptionRate;
 
     /// <summary>Grid slot <paramref name="g"/> (0 = pole): lap distance behind the line and lateral offset.</summary>
     private (double S, double Lateral) GridSlot(int g) =>
@@ -259,7 +271,7 @@ public sealed class Race
         car.RunPlannedLaps = quali ? 1 + _rnd.Next(3) : 2 + _rnd.Next(5); // flying laps
         car.FitNewTyres(quali || _rnd.NextDouble() < 0.6 ? TyreCompound.Soft : TyreCompound.Hard);
         // Fuel for the out lap, the flying laps and the in lap, plus a margin (a bit more in practice).
-        var runFuel = (car.RunPlannedLaps + 2.5) * Track.Length / Physics.FullTankRange * 0.95 + 0.02;
+        var runFuel = (car.RunPlannedLaps + 2.5) * Track.Length / FullTankRange * 0.95 + 0.02;
         car.Fuel = Math.Min(1, quali ? runFuel : runFuel * (1.1 + _rnd.NextDouble() * 0.2));
     }
 
@@ -1023,16 +1035,16 @@ public sealed class Race
     public double FuelNeededToFinish(Car car)
     {
         if (IsOpenSession) return double.NaN;
-        return FuelForDistance(Track, EstimateRemainingDistance(car), FuelPerLap(car));
+        return FuelForDistance(Track, EstimateRemainingDistance(car), FuelPerLap(car), Settings.ConsumptionRate);
     }
 
     /// <summary>
     /// Fuel (tank fraction, may be more than 1) for <paramref name="distance"/> metres, safety margin included.
-    /// <paramref name="perLap"/>: measured use per lap; null: the track's typical burn. Also used by the menu.
+    /// <paramref name="perLap"/>: measured use per lap; null: the track's typical burn at <paramref name="consumptionRate"/>. Also used by the menu.
     /// </summary>
-    public static double FuelForDistance(Track track, double distance, double? perLap) => perLap is { } used
+    public static double FuelForDistance(Track track, double distance, double? perLap, double consumptionRate) => perLap is { } used
         ? distance / track.Length * used * (1 + Physics.FuelMeasuredMargin)
-        : distance / Physics.FullTankRange * track.Definition.FuelBurn * (1 + Physics.FuelEstimateMargin);
+        : distance / Physics.FullTankRange * consumptionRate * track.Definition.FuelBurn * (1 + Physics.FuelEstimateMargin);
 
     /// <summary>Average fuel used per lap (tank fraction) over the car's last clean laps; null until one has been measured.</summary>
     public static double? FuelPerLap(Car car) => car.FuelLapHistory.Count > 0 ? car.FuelLapHistory.Average() : null;
@@ -1053,7 +1065,7 @@ public sealed class Race
         {
             car.FuelLapHistory.Add(used);
             if (car.FuelLapHistory.Count > FuelLog.MaxLaps) car.FuelLapHistory.RemoveAt(0);
-            if (car == Player && car.Ai == null) FuelLog.Add(Track.Definition.Name, Track.Length, used);
+            if (car == Player && car.Ai == null) FuelLog.Add(Track.Definition.Name, Track.Length, used, Settings.ConsumptionRate);
         }
         car.LapFuelStart = car.Fuel;
         car.LapFuelDirty = false;
@@ -1065,7 +1077,7 @@ public sealed class Race
     public const double PitFuelStep = 0.05;
 
     /// <summary>Fuel the car should use per lap, without a safety margin: measured, or the track's typical burn.</summary>
-    public double ExpectedFuelPerLap(Car car) => FuelPerLap(car) ?? Track.Length / Physics.FullTankRange * Track.Definition.FuelBurn;
+    public double ExpectedFuelPerLap(Car car) => FuelPerLap(car) ?? Track.Length / FullTankRange * Track.Definition.FuelBurn;
 
     /// <summary>
     /// The fuel side of the player's next stop, for the HUD. Arrive: fuel expected in the tank at the box. Need: fuel needed
@@ -1089,7 +1101,7 @@ public sealed class Race
             _ => Track.DistanceToPitEntry(p.TrackS) + boxS - Track.PitEntryS
         };
         var arrive = Math.Max(0, p.Fuel - toBox / Track.Length * ExpectedFuelPerLap(p));
-        var need = IsOpenSession ? double.NaN : FuelForDistance(Track, Math.Max(0, EstimateRemainingDistance(p) - toBox), FuelPerLap(p));
+        var need = IsOpenSession ? double.NaN : FuelForDistance(Track, Math.Max(0, EstimateRemainingDistance(p) - toBox), FuelPerLap(p), Settings.ConsumptionRate);
         return new FuelPlan(arrive, need, Math.Max(arrive, p.NextFuelTarget ?? AutoFuelTarget(arrive, need)), p.NextFuelTarget == null);
     }
 
@@ -1174,7 +1186,7 @@ public sealed class Race
         }
         else
         {
-            car.PitRefuelTarget = Math.Clamp(remaining / Physics.FullTankRange * 1.08 + 0.03, car.Fuel, 1);
+            car.PitRefuelTarget = Math.Clamp(remaining / FullTankRange * 1.08 + 0.03, car.Fuel, 1);
             car.PitChangeTyres = true;
         }
         car.PitFitWheel = car.HasLostWheel;

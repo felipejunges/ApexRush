@@ -517,7 +517,7 @@ public sealed class AiDriver
         // --- Practice / qualifying: cut the run short when the fuel runs low or the car is badly damaged ---
         if (race.IsOpenSession && !car.PitRequested && !car.InPitLane && !car.Finished)
         {
-            var range = car.Fuel * Physics.FullTankRange / 0.9; // distance left at full throttle
+            var range = car.Fuel * race.FullTankRange / 0.9; // distance left at full throttle
             var toEntry = track.DistanceToPitEntry(car.TrackS);
             if (range < toEntry + 1.2 * track.Length || car.Damage > 0.3) car.PitRequested = true;
         }
@@ -526,11 +526,11 @@ public sealed class AiDriver
         if (!race.IsOpenSession && !car.PitRequested && !car.InPitLane && !race.FlagOut)
         {
             var remaining = race.EstimateRemainingDistance(car);
-            var fuelNeeded = remaining / Physics.FullTankRange;
+            var fuelNeeded = remaining / race.FullTankRange;
             // Laps that will remain after the stop (the stop happens at the next line crossing).
             var toEntry = track.DistanceToPitEntry(car.TrackS);
             var lapsLeft = (remaining - toEntry) / track.Length;
-            var needFuel = car.Fuel < fuelNeeded && car.Fuel < 1.3 * track.Length / Physics.FullTankRange;
+            var needFuel = car.Fuel < fuelNeeded && car.Fuel < 1.3 * track.Length / race.FullTankRange;
             var needTyres = car.TyreWear > TyreLimit && lapsLeft >= 2;
             // Heavy damage costs more per lap than the stop: get it fixed (not worth it on the last laps).
             var needRepair = car.Damage > 0.3 && lapsLeft >= 2 || car.Damage > 0.6 && lapsLeft >= 1;
@@ -539,7 +539,7 @@ public sealed class AiDriver
             {
                 car.PitRequested = true;
                 // Hard tyres for long remaining stints, softs for a short sprint to the end.
-                var softRange = 0.7 / (Physics.CompoundWear(TyreCompound.Soft) * 1.4);
+                var softRange = 0.7 / (Physics.CompoundWear(TyreCompound.Soft) * car.ConsumptionRate * 1.4);
                 car.NextCompound = remaining > softRange ? TyreCompound.Hard : TyreCompound.Soft;
             }
         }

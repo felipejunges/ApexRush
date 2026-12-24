@@ -16,7 +16,9 @@ public partial class MenuViewModel : ViewModelBase
     {
         _start = start;
         _showControls = showControls;
-        _selectedTrack = Tracks[0];
+        var saved = MenuSettings.Load();
+        _selectedTrack = Tracks.FirstOrDefault(t => t.Name == saved.Track) ?? Tracks[0];
+        Select(saved);
         LapRecords.Changed += track =>
         {
             if (track == SelectedTrack.Name) OnPropertyChanged(nameof(RecordInfo));
@@ -31,6 +33,39 @@ public partial class MenuViewModel : ViewModelBase
                 OnPropertyChanged(name);
         };
         Audio.CarAudio.MutedChanged += () => OnPropertyChanged(nameof(CarSound)); // M while driving
+    }
+
+    /// <summary>Selects the options saved when the last session started. Anything unknown or out of range falls back to a valid choice.</summary>
+    private void Select(MenuSettings o)
+    {
+        IsRaceSession = o.Session != SessionType.Practice;
+        IsStartFirst = o.StartPosition == StartPosition.First;
+        IsStartLast = o.StartPosition == StartPosition.Last;
+        IsStartRandom = o.StartPosition == StartPosition.Random;
+        IsStartQualify = o.StartPosition == StartPosition.Qualify;
+        IsStartMiddle = !(IsStartFirst || IsStartLast || IsStartRandom || IsStartQualify);
+        IsEasy = o.Difficulty == Difficulty.Easy;
+        IsHard = o.Difficulty == Difficulty.Hard;
+        IsMedium = !(IsEasy || IsHard);
+        Opponents = Math.Clamp(o.Opponents, 1, 21);
+        IsLapsMode = o.Mode != RaceMode.Time;
+        Laps = Math.Clamp(o.Laps, 1, 99);
+        Minutes = Math.Clamp(o.Minutes, 1, 120);
+        IsConsumption1 = o.Consumption == 1;
+        IsConsumption2 = o.Consumption == 2;
+        IsConsumption4 = !(IsConsumption1 || IsConsumption2);
+        IsHardTyre = o.StartCompound == TyreCompound.Hard;
+        IsSoft = !IsHardTyre;
+        StartFuel = Math.Clamp(o.StartFuel, 10, 100);
+        IsManual = o.ManualGearbox;
+        IsAutomatic = !IsManual;
+        IsVscLess = o.Vsc == VscSensitivity.Less;
+        IsVscNone = o.Vsc == VscSensitivity.None;
+        IsVscNormal = !(IsVscLess || IsVscNone);
+        BrakingGuide = o.BrakingGuide;
+        IsGhostSession = o.Ghost == GhostSource.Session;
+        IsGhostNone = o.Ghost == GhostSource.None;
+        IsGhostAllTimes = !(IsGhostSession || IsGhostNone);
     }
 
     /// <summary>Car sounds on or off; the same switch as M while driving, and remembered between runs.</summary>
@@ -67,7 +102,7 @@ public partial class MenuViewModel : ViewModelBase
     public IReadOnlyList<TrackDefinition> Tracks => TrackLibrary.All;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrackInfo), nameof(FuelHint), nameof(QualifyingInfo), nameof(RecordInfo))]
+    [NotifyPropertyChangedFor(nameof(TrackInfo), nameof(FuelHint), nameof(ConsumptionHint), nameof(QualifyingInfo), nameof(RecordInfo))]
     private TrackDefinition _selectedTrack;
 
     // Session
@@ -133,6 +168,23 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint))]
     private decimal? _minutes = 5;
 
+    // Tyre wear and fuel consumption
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConsumptionHint), nameof(FuelHint))] private bool _isConsumption1;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConsumptionHint), nameof(FuelHint))] private bool _isConsumption2;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConsumptionHint), nameof(FuelHint))] private bool _isConsumption4 = true;
+
+    private int Consumption => IsConsumption1 ? 1 : IsConsumption2 ? 2 : RaceSettings.FullConsumption;
+    private double ConsumptionRate => (double)Consumption / RaceSettings.FullConsumption;
+
+    public string ConsumptionHint
+    {
+        get
+        {
+            var laps = Physics.FullTankRange / ConsumptionRate / SelectedTrack.FuelBurn / SelectedTrack.Build().Length;
+            return $"How fast tyres wear and fuel burns, for everyone. A full tank lasts about {laps:0} laps here.";
+        }
+    }
+
     // Virtual safety car: how easily it comes out
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscNormal = true;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscLess;
@@ -175,8 +227,8 @@ public partial class MenuViewModel : ViewModelBase
             var t = SelectedTrack.Build();
             var distance = IsLapsMode ? (double)(Laps ?? 1) * t.Length : (double)(Minutes ?? 1) * 60 * SelectedTrack.RaceSpeed + t.Length;
             // From the player's own clean laps here when there are any, like the estimate during the race.
-            var laps = FuelLog.Get(SelectedTrack.Name, t.Length);
-            var need = Race.FuelForDistance(t, distance, laps.Count > 0 ? laps.Average() : null) * 100;
+            var laps = FuelLog.Get(SelectedTrack.Name, t.Length, ConsumptionRate);
+            var need = Race.FuelForDistance(t, distance, laps.Count > 0 ? laps.Average() : null, ConsumptionRate) * 100;
             var source = laps.Count == 0 ? "typical for this track" : laps.Count == 1 ? "from your last clean lap" : $"from your last {laps.Count} clean laps";
             var verdict = need <= StartFuel ? "enough to go non-stop" : need > 100 ? "a pit stop will be needed" : "not enough - pit or add fuel";
             return $"Estimated fuel for the race: ~{need:0}%, {source}  ({verdict}). Less fuel = lighter car.";
@@ -190,7 +242,7 @@ public partial class MenuViewModel : ViewModelBase
     private void StartRace()
     {
         var difficulty = IsEasy ? Difficulty.Easy : IsHard ? Difficulty.Hard : Difficulty.Medium;
-        _start(new RaceSettings
+        var settings = new RaceSettings
         {
             Session = IsRaceSession ? SessionType.Race : SessionType.Practice,
             StartPosition = IsStartFirst ? StartPosition.First
@@ -206,10 +258,30 @@ public partial class MenuViewModel : ViewModelBase
             Minutes = (int)Math.Clamp(Minutes ?? 5, 1, 120),
             StartCompound = IsHardTyre ? TyreCompound.Hard : TyreCompound.Soft,
             StartFuel = StartFuel / 100.0,
+            Consumption = Consumption,
             ManualGearbox = IsManual,
             Vsc = IsVscNone ? VscSensitivity.None : IsVscLess ? VscSensitivity.Less : VscSensitivity.Normal,
             BrakingGuide = BrakingGuide,
             Ghost = IsGhostNone ? GhostSource.None : IsGhostSession ? GhostSource.Session : GhostSource.AllTimes
-        });
+        };
+        new MenuSettings
+        {
+            Track = settings.Track.Name,
+            Session = settings.Session,
+            StartPosition = settings.StartPosition,
+            Difficulty = settings.Difficulty,
+            Opponents = settings.Opponents,
+            Mode = settings.Mode,
+            Laps = settings.Laps,
+            Minutes = settings.Minutes,
+            Consumption = settings.Consumption,
+            StartCompound = settings.StartCompound,
+            StartFuel = StartFuel,
+            ManualGearbox = settings.ManualGearbox,
+            Vsc = settings.Vsc,
+            BrakingGuide = settings.BrakingGuide,
+            Ghost = settings.Ghost
+        }.Save();
+        _start(settings);
     }
 }

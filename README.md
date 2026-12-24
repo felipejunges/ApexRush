@@ -13,6 +13,7 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 - **Sessions:** free practice, qualifying (a timed session that sets the grid; ESC, then E skips to the end and keeps your best lap), and the race.
 - **Start lights:** five red lights come on, then go out.
 - **Tyres:** Soft (more grip, wears fast) and Hard (less grip, lasts longer). Worn tyres lose grip.
+- **Tyre and fuel consumption:** 1x, 2x or 4x in the menu, for all cars: lower means fewer pit stops.
 - **Tyre temperature:** tyres grip best between 80 and 105 °C. They are perfect at the start of the race, but cold when they come out of the pits: take it easy for most of the first lap (softs warm up faster than hards). They cool down on the straights. Sliding, holding full lock and strong braking (X) overheat them. The dash shows the temperature. The computer drivers have the same tyres.
 - **Pit stops:** your crew comes out when you request the stop and needs 10 seconds to get ready. If you forget, it only starts when you drive into the pit lane. Change tyres, add fuel and repair damage. Set the tyres and fuel while driving; once they are done, accelerate to skip the rest of the repairs. The pit lane has a speed limiter.
 - **DRS:** in the DRS zone you can open the rear wing for extra top speed, if you were close enough to the car ahead at the detection line. Braking closes it.
