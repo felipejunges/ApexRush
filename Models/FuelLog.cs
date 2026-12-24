@@ -27,6 +27,9 @@ public static class FuelLog
     /// <summary>Off in the headless simulation, so test runs never touch the player's data.</summary>
     public static bool Enabled { get; set; } = true;
 
+    /// <summary>Raised with the track name when a lap is added.</summary>
+    public static event Action<string>? Changed;
+
     private static Dictionary<string, FuelLogEntry>? _entries;
 
     public static string FilePath { get; } = Path.Combine(
@@ -50,6 +53,7 @@ public static class FuelLog
         e.Laps.Add(used);
         if (e.Laps.Count > MaxLaps) e.Laps.RemoveRange(0, e.Laps.Count - MaxLaps);
         Save();
+        Changed?.Invoke(track);
     }
 
     private static Dictionary<string, FuelLogEntry> Load()

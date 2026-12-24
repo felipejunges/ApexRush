@@ -16,7 +16,7 @@ namespace ApexRush.Audio;
 public sealed unsafe class CarAudio : IDisposable
 {
     /// <summary>
-    /// Car sounds off: the "Car sounds" box in the menu or the M key while driving.
+    /// Car sounds off: the "Car sounds" box in the menu or the M key while driving. The radio voice has its own switch.
     /// Remembered between runs in the user's config folder (e.g. ~/.config/ApexRush/sound-off).
     /// </summary>
     public static bool Muted
@@ -68,6 +68,14 @@ public sealed unsafe class CarAudio : IDisposable
     private Race? _race;
     private readonly List<(Vec2 Pos, double Impact, bool Player)> _pendingThuds = new();
 
+    // Team radio: the engineer's voice, on top of the quieter engines.
+    private readonly uint _radio;
+    private uint _radioBuf;
+    private System.Threading.Tasks.Task<RadioVoice.Clip?>? _nextClip;
+    private bool _radioPaused;
+    private double _duck = 1;
+    private const double RadioDuck = 0.32;
+
     private CarAudio(AL al, ALContext alc, Device* device, Context* context)
     {
         _al = al;
@@ -92,6 +100,10 @@ public sealed unsafe class CarAudio : IDisposable
             _al.SetSourceProperty(_thuds[i], SourceFloat.ReferenceDistance, 12f);
             _al.SetSourceProperty(_thuds[i], SourceFloat.MaxDistance, 300f);
         }
+
+        _radio = _al.GenSource();
+        _al.SetSourceProperty(_radio, SourceBoolean.SourceRelative, true);
+        _al.SetSourceProperty(_radio, SourceFloat.Gain, 1f);
 
         var orientation = stackalloc float[] { 0, 0, 1, 0, -1, 0 }; // looking down at the track, screen up = -y
         _al.SetListenerProperty(ListenerFloatArray.Orientation, orientation);
@@ -129,9 +141,18 @@ public sealed unsafe class CarAudio : IDisposable
         set
         {
             if (_race == value) return;
-            if (_race != null) _race.ContactStarted -= OnContact;
+            if (_race != null)
+            {
+                _race.ContactStarted -= OnContact;
+                _race.Radio.Said -= OnRadio;
+            }
+            StopRadio();
             _race = value;
-            if (_race != null) _race.ContactStarted += OnContact;
+            if (_race != null)
+            {
+                _race.ContactStarted += OnContact;
+                _race.Radio.Said += OnRadio;
+            }
             _player.Release();
             foreach (var v in _others) v.Release();
         }
@@ -140,26 +161,82 @@ public sealed unsafe class CarAudio : IDisposable
     private void OnContact(Car a, Car b, double impact) =>
         _pendingThuds.Add(((a.Position + b.Position) * 0.5, impact, a.IsPlayer || b.IsPlayer));
 
+    private void OnRadio(string text)
+    {
+        if (!RadioSettings.Voice) return;
+        _nextClip = RadioVoice.Synthesize(text); // a newer message replaces one that is not ready yet
+    }
+
+    private void StopRadio()
+    {
+        _nextClip = null;
+        _radioPaused = false;
+        _al.SourceStop(_radio);
+        _al.SetSourceProperty(_radio, SourceInteger.Buffer, 0);
+        if (_radioBuf != 0) _al.DeleteBuffer(_radioBuf);
+        _radioBuf = 0;
+    }
+
+    /// <summary>Plays the message once the voice is ready (it cuts off an older one), and waits while the race is paused.</summary>
+    private void UpdateRadio(bool paused, double dt)
+    {
+        if (!RadioSettings.Voice || RadioSettings.Level == RadioLevel.Off)
+        {
+            if (_nextClip != null || _radioBuf != 0) StopRadio();
+        }
+        else if (paused != _radioPaused)
+        {
+            _radioPaused = paused;
+            if (paused) _al.SourcePause(_radio);
+            else if (State() == SourceState.Paused) _al.SourcePlay(_radio);
+        }
+
+        if (!paused && _nextClip is { IsCompleted: true } ready)
+        {
+            StopRadio();
+            if (ready.Result is { } clip)
+            {
+                _radioBuf = _al.GenBuffer();
+                _al.BufferData(_radioBuf, BufferFormat.Mono16, clip.Samples, clip.Rate);
+                _al.SetSourceProperty(_radio, SourceInteger.Buffer, (int)_radioBuf);
+                _al.SourcePlay(_radio);
+                _race?.Radio.Speaking(clip.Seconds);
+            }
+        }
+
+        _duck = MathUtil.MoveTowards(_duck, _radioBuf != 0 && State() == SourceState.Playing ? RadioDuck : 1, dt * 4);
+
+        SourceState State()
+        {
+            _al.GetSourceProperty(_radio, GetSourceInteger.SourceState, out var state);
+            return (SourceState)state;
+        }
+    }
+
     /// <summary>Called once per frame after the race update.</summary>
     public void Update(Vec2 camera, double dt)
     {
         var race = _race;
-        var silent = race == null || Muted || race.Paused || race.PitDialog != null;
-        _al.SetListenerProperty(ListenerFloat.Gain, silent ? 0f : MasterGain);
+        var silent = race == null || Muted || race.Paused || race.Skipping;
+        _al.SetListenerProperty(ListenerFloat.Gain, race == null ? 0f : MasterGain);
         if (race == null) return;
         dt = Math.Clamp(dt, 0, 0.1);
 
+        UpdateRadio(race.Paused, dt);
         var player = race.Player;
         _al.SetListenerProperty(ListenerVector3.Position, (float)camera.X, (float)camera.Y, -ListenerHeight);
         _al.SetListenerProperty(ListenerVector3.Velocity, (float)player.Velocity.X, (float)player.Velocity.Y, 0f);
 
         if (silent)
         {
+            // Only the cars go quiet: the radio may still be talking.
+            _player.Release();
+            foreach (var v in _others) v.Release();
             _pendingThuds.Clear();
             return;
         }
 
-        _player.Drive(player, dt, 1.0);
+        _player.Drive(player, dt, _duck);
 
         // The nearest other cars on track get the voices; the rest are too far away to matter.
         var wanted = race.Cars
@@ -180,7 +257,7 @@ public sealed unsafe class CarAudio : IDisposable
             free?.Assign(car);
         }
 
-        foreach (var v in _others) v.Drive(v.Car, dt, 0.8);
+        foreach (var v in _others) v.Drive(v.Car, dt, 0.8 * _duck);
 
         foreach (var (pos, impact, isPlayer) in _pendingThuds)
         {
@@ -208,6 +285,7 @@ public sealed unsafe class CarAudio : IDisposable
     public void Dispose()
     {
         Race = null;
+        _al.DeleteSource(_radio);
         _player.Dispose();
         foreach (var v in _others) v.Dispose();
         foreach (var s in _thuds)

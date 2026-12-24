@@ -1104,6 +1104,7 @@
     { "lat": -23.6977329, "lon": -46.6995147 }
   ],
   "tags": {
+    "name": "Chicane (not F1)",
     "highway": "raceway",
     "oneway": "yes",
     "sport": "motor",

@@ -71,7 +71,7 @@
                         <TextBlock Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"
                                    Text="Yellow line: start/finish · Cyan: DRS zone on the main straight. Cross the DRS detection line (just before it) 1.5s or less behind the car in front, and you may open DRS (SPACE) in the zone for +10% speed, from lap 1. KERS: braking charges the battery; it adds power when accelerating. Contact with other cars causes damage (less top speed) - only a pit stop fixes it. F3: debug overlay showing everything affecting your speed. M: sound on / off."/>
                         <TextBlock Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap"
-                                   Text="Controls: Arrows/WASD drive (manual gearbox: A/Z shift, arrows steer) · DOWN/S brake · X strong brake (stops shorter, but locks the tyres: marks and extra wear) · SPACE open DRS · SHIFT/CTRL KERS mode up/down (0 = save, 3 = max) · C KERS auto charge (also charges when off the throttle) · P request pit stop (then drive into the pit lane: a window asks for tyres, fuel and repairs; in the box P stops fuelling and releases the car) · T choose next tyre · H corner hints · +/- zoom · ESC pause"/>
+                                   Text="Controls: Arrows/WASD drive (manual gearbox: A/Z shift, arrows steer) · DOWN/S brake · X strong brake (stops shorter, but locks the tyres: marks and extra wear) · SPACE open DRS · SHIFT/CTRL KERS mode up/down (0 = save, 3 = max) · C KERS auto charge (also charges when off the throttle) · P request pit stop (then drive into the pit lane; damage is always repaired; in the box P stops fuelling, and accelerating skips the rest of the repairs once tyres and fuel are done) · T next tyres (hard / soft / none) · &lt; &gt; fuel for the next stop · H corner hints · +/- more or less team radio · PAGE UP/DOWN zoom · ESC pause"/>
                     </StackPanel>
                     <c:TrackPreview Track="{Binding SelectedTrack}" MinHeight="250"/>
                 </DockPanel>
@@ -129,6 +129,14 @@
                                            IsVisible="{Binding IsTimeMode}" Margin="0,8,0,0"/>
                             </StackPanel>
 
+                            <TextBlock Classes="h2" Text="VIRTUAL SAFETY CAR"/>
+                            <StackPanel Orientation="Horizontal">
+                                <RadioButton GroupName="vsc" Content="Normal" IsChecked="{Binding IsVscNormal}"/>
+                                <RadioButton GroupName="vsc" Content="Less" IsChecked="{Binding IsVscLess}"/>
+                                <RadioButton GroupName="vsc" Content="None" IsChecked="{Binding IsVscNone}"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding VscHint}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+
                             <TextBlock Classes="h2" Text="GEARBOX"/>
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton GroupName="gearbox" Content="Automatic" IsChecked="{Binding IsAutomatic}"/>
@@ -144,6 +152,16 @@
                             <TextBlock Classes="h2" Text="SOUND"/>
                             <CheckBox Content="Car sounds (engines, tyres, impacts)" IsChecked="{Binding CarSound}"/>
                             <TextBlock Text="M turns it on or off while driving." Foreground="#8A8F9C" FontSize="12" Margin="0,2,0,0"/>
+
+                            <TextBlock Classes="h2" Text="TEAM RADIO"/>
+                            <WrapPanel>
+                                <RadioButton GroupName="radio" Content="Off" IsChecked="{Binding IsRadioOff}"/>
+                                <RadioButton GroupName="radio" Content="Only necessary" IsChecked="{Binding IsRadioNecessary}"/>
+                                <RadioButton GroupName="radio" Content="Normal" IsChecked="{Binding IsRadioNormal}"/>
+                                <RadioButton GroupName="radio" Content="Everything" IsChecked="{Binding IsRadioEverything}"/>
+                            </WrapPanel>
+                            <CheckBox Content="Spoken messages (voice)" IsChecked="{Binding RadioVoice}"/>
+                            <TextBlock Text="{Binding RadioHint}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
 
                             <TextBlock Classes="h2" Text="STARTING TYRES"/>
                             <StackPanel Orientation="Horizontal">

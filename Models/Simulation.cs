@@ -49,7 +49,7 @@ public static class Simulation
                     $"  {diff,-6} best {MathUtil.FormatTime(best)}  winner {MathUtil.FormatTime(winner.FinishTime)}  " +
                     $"offtrack {100.0 * offTrackFrames / Math.Max(1, frames * race.Cars.Count):0.0}%  " +
                     $"drs {drsOpens,3}  kers use {kersDeploy / Math.Max(1, samples) * 100:0}% batt {kersBatt / Math.Max(1, samples) * 100:0}%  passes {overtakes,3}  spread {race.Standings[^1].FinishTime - winner.FinishTime:0.0}s  " +
-                    $"pits {race.Cars.Sum(c => c.PitStops)}  vsc {race.VscCount} red {race.RedFlagCount} tow {race.TowCount}  wear {race.Cars.Average(c => c.TyreWear):0.00} fuel {race.Cars.Min(c => c.Fuel):0.00}");
+                    $"pits {race.Cars.Sum(c => c.PitStops)}  vsc {race.VscCount} tow {race.TowCount}  wear {race.Cars.Average(c => c.TyreWear):0.00} fuel {race.Cars.Min(c => c.Fuel):0.00}");
             }
         }
     }

@@ -175,7 +175,7 @@ public static class Physics
     /// <summary>Seconds the marshals need to put a stranded car back on the track.</summary>
     public const double MarshalRecoveryTime = 6;
 
-    /// <summary>Virtual safety car: speed limit for everyone on track (m/s, about 130 km/h)...</summary>
+    /// <summary>Virtual safety car: speed limit (m/s, about 130 km/h): for everyone on track while there is danger, then for the leader only...</summary>
     public const double VscSpeed = 36;
 
     /// <summary>...reached by slowing down at this rate (m/s²), not instantly.</summary>
@@ -183,6 +183,9 @@ public static class Physics
 
     /// <summary>Under the VSC the computer drivers also take corners at this share of their normal grip.</summary>
     public const double VscCornerFactor = 0.85;
+
+    /// <summary>...and at this share when waved by and passing the queue, off the racing line.</summary>
+    public const double VscPassCornerFactor = 0.95;
 
     /// <summary>Seconds between "VSC ending" and the green flag.</summary>
     public const double VscEndingTime = 4;
@@ -199,14 +202,30 @@ public static class Physics
     /// <summary>VSC trigger: this many cars (or more) spun round on track at the same time (facing more than 90° off the track direction).</summary>
     public const int VscSpinningCars = 3;
 
+    /// <summary>The same two triggers when the player chose "less" VSC in the menu.</summary>
+    public const double VscLessStopTime = 7;
+    public const int VscLessSpinningCars = 5;
+
     /// <summary>Under the VSC the cars run single file on the racing line, this far (m) behind the car ahead.</summary>
     public const double VscFollowRoom = 15;
 
     /// <summary>A car that gained a place under the VSC slows to this (m/s) and moves aside to give it back.</summary>
     public const double VscGiveBackSpeed = 20;
 
-    /// <summary>The VSC waits at most this long (s) for the places to be given back before it ends anyway.</summary>
-    public const double VscGiveBackMaxTime = 30;
+    /// <summary>The danger must be gone for this long (s) before the VSC starts putting the field back in order.</summary>
+    public const double VscClearTime = 1.5;
+
+    /// <summary>Putting the field in order (places given back, everyone closed up behind the leader) takes at most this long (s); then the VSC ends anyway.</summary>
+    public const double VscOrderMaxTime = 45;
+
+    /// <summary>The field is closed up when no car is further than this (m) behind the car ahead of it in the race.</summary>
+    public const double VscQueueGap = 60;
+
+    /// <summary>While closing up, the computer drivers look this far (m) ahead for the back of the queue.</summary>
+    public const double VscQueueLook = 250;
+
+    /// <summary>...but up to this long (s) while a waved-by lapped car on track has not passed the leader yet.</summary>
+    public const double VscWaveByMaxTime = 90;
 
     /// <summary>The tow truck reaches a car this many seconds after the driver called it.</summary>
     public const double TowDelay = 6;
@@ -352,22 +371,6 @@ public static class Physics
     /// <summary>Computer drivers go past a stranded car at most this fast (m/s, about 80 km/h).</summary>
     public const double StuckCarPassSpeed = 22;
 
-    /// <summary>
-    /// Pile-up: at least this many cars (the stranded one included) crawling slower than <see cref="PileUpSpeed"/>
-    /// within <see cref="PileUpRadius"/> m of a stranded car, for <see cref="PileUpTime"/> s, brings out the red flag.
-    /// </summary>
-    public const int PileUpCars = 3;
-
-    public const double PileUpSpeed = 4;
-    public const double PileUpRadius = 25;
-    public const double PileUpTime = 1.0;
-
-    /// <summary>Red flag: every car slows to a stop at this rate (m/s²)...</summary>
-    public const double RedFlagSlowRate = 12;
-
-    /// <summary>...and after this many seconds the field is put back on the grid for a standing restart.</summary>
-    public const double RedFlagStopTime = 5;
-
     /// <summary>Most throttle a computer driver uses on an out lap or the cool-down lap, to stay out of everyone's way.</summary>
     public const double SlowLapThrottle = 0.75;
 
@@ -378,7 +381,7 @@ public static class Physics
     public const double DamageAccelLoss = 0.10;
 
     /// <summary>Seconds in the box to repair 100% damage (done alongside tyres and fuel).</summary>
-    public const double FullRepairTime = 12;
+    public const double FullRepairTime = 24;
 
     /// <summary>Seconds to fill an empty tank.</summary>
     public const double FullRefuelTime = 12.0;
@@ -386,10 +389,10 @@ public static class Physics
     public const double RefuelRate = 1.0 / FullRefuelTime; // tank fraction per second
 
     /// <summary>
-    /// Average fuel burn relative to the nominal rate, used for "enough fuel to finish" estimates
-    /// (measured 0.69-0.82 depending on track and driver, plus a small margin).
+    /// Safety margin on a track's typical fuel burn (<see cref="TrackDefinition.FuelBurn"/>), used for the fuel needed to
+    /// finish until the driver has done a clean lap. Drivers differ by a few percent.
     /// </summary>
-    public const double FuelBurnEstimate = 0.85;
+    public const double FuelEstimateMargin = 0.08;
 
     /// <summary>Safety margin on the measured average fuel use per lap when working out the fuel needed to finish.</summary>
     public const double FuelMeasuredMargin = 0.03;
@@ -633,6 +636,12 @@ public sealed class Car
     public int PitBox { get; set; }
     public double CrewDelay { get; set; }
     public TyreCompound NextCompound { get; set; } = TyreCompound.Hard;
+
+    /// <summary>The player wants to keep the tyres at the next stop.</summary>
+    public bool KeepTyres { get; set; }
+
+    /// <summary>Tank level (fraction) the player wants after the next stop; null: automatic, enough to finish.</summary>
+    public double? NextFuelTarget { get; set; }
     public double PitTimer { get; set; }
     public double PitDuration { get; set; }
     public double GhostTimer { get; set; }
@@ -712,26 +721,36 @@ public sealed class Car
     public bool FuelEnoughAnnounced { get; set; }
 
     /// <summary>In the box with the tyres on and the tank filled as far as asked: just waiting to be released.</summary>
-    public bool PitServiceDone => Pit == PitPhase.Service && PitTimer >= TyresDoneAt && PitTimer >= RepairDoneAt && Fuel >= PitRefuelTarget - 1e-6;
+    public bool PitServiceDone => PitCanLeave && PitTimer >= RepairDoneAt;
 
-    /// <summary>This stop's plan: fit new tyres (<see cref="NextCompound"/>) and fix the damage?</summary>
+    /// <summary>This stop's plan: fit new tyres (<see cref="NextCompound"/>)?</summary>
     public bool PitChangeTyres { get; set; } = true;
 
-    public bool PitDoRepair { get; set; } = true;
+    /// <summary>A wheel is missing: it goes on together with the tyres, before the car may leave.</summary>
+    public bool PitFitWheel { get; set; }
 
-    /// <summary>Repair work planned for this stop (s), and the time in the box when it is finished.</summary>
+    /// <summary>Damage when the car stopped in the box: it is worked off steadily from there.</summary>
+    public double PitDamage { get; set; }
+
+    /// <summary>The player let go of the throttle in the box: from then on, throttle means "go".</summary>
+    public bool PitThrottleArmed { get; set; }
+
+    /// <summary>Tyres on and fuelling done: the player may leave now, even with repairs left.</summary>
+    public bool PitCanLeave => Pit == PitPhase.Service && PitTimer >= TyresDoneAt && Fuel >= PitRefuelTarget - 1e-6;
+
+    /// <summary>Repair work for this stop (s), and the time in the box when it is finished.</summary>
     public double PitRepairTime { get; set; }
 
     public double RepairDoneAt => CrewDelay + PitRepairTime;
 
     /// <summary>Time in the box when the new tyres are on.</summary>
-    public double TyresDoneAt => CrewDelay + (PitChangeTyres ? Physics.TyreChangeTime : 0);
+    public double TyresDoneAt => CrewDelay + (PitChangeTyres || PitFitWheel ? Physics.TyreChangeTime : 0);
 
     // Fuel use per lap (for the "laps of fuel" estimate)
     /// <summary>Fuel in the tank when the current lap started.</summary>
     public double LapFuelStart { get; set; }
 
-    /// <summary>The current lap does not count for fuel use: VSC, red flag, contact, spin, grass, pit lane, out of fuel, or the start.</summary>
+    /// <summary>The current lap does not count for fuel use: VSC, contact, spin, grass, pit lane, out of fuel, or the start.</summary>
     public bool LapFuelDirty { get; set; } = true;
 
     /// <summary>Fuel used (tank fraction) on the last clean laps, newest last, at most <see cref="FuelLog.MaxLaps"/>. Seeded from disk for the player.</summary>
@@ -1101,39 +1120,6 @@ public sealed class Car
         Progress += ds;
         // Grid starts behind the line (negative progress), so the first crossing after the start is not a lap.
         return (int)Math.Floor(Progress / track.Length) > LapsCompleted;
-    }
-
-    /// <summary>Red-flag restart: back on the grid at race distance <paramref name="progress"/>, standing still, racing state cleared.</summary>
-    public void PlaceOnGridForRestart(Track track, double s, double lateral, double progress, double time)
-    {
-        if (Pit == PitPhase.ToExit) StintStartLap = LapsCompleted; // serviced, on the way out: the new stint starts
-        PlaceAt(track, s, lateral, progress);
-        // Race distance went back: the checkpoints of the part about to be driven again are re-recorded.
-        var keep = progress < 0 ? 0 : (int)Math.Floor(progress / CheckpointSpacing) + 1;
-        if (CheckpointTimes.Count > keep) CheckpointTimes.RemoveRange(keep, CheckpointTimes.Count - keep);
-        LapStartTime = time; // the restart lap is timed from the lights, like the opening lap
-        Pit = PitPhase.None;
-        PitTimer = 0;
-        PitReleaseRequested = false;
-        Stranded = false;
-        TowRequested = false;
-        TowPenaltyTime = 0;
-        LastCarContact = double.NegativeInfinity;
-        StuckTimer = 0;
-        StoppedTimer = 0;
-        LostWheel = WheelPosition.None; // the mechanics fit a new wheel on the grid (the rest of the damage stays)
-        LapFuelDirty = true; // the restart lap from the grid does not count for fuel use
-        GhostTimer = 0;
-        LastWallContact = double.NegativeInfinity;
-        SpeedCap = double.PositiveInfinity;
-        BlueFlagFor = null;
-        Slipstream = 0;
-        DrsAllowed = false;
-        DrsOpen = false;
-        DrsRequested = false;
-        Throttle = Brake = Steer = 0;
-        _lastSkid = null;
-        Ai?.Restart();
     }
 
     private Vec2 _lastTrackedPosition;

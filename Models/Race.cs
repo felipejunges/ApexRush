@@ -38,6 +38,18 @@ public enum StartPosition
     Qualify
 }
 
+/// <summary>How easily the virtual safety car comes out.</summary>
+public enum VscSensitivity
+{
+    Normal,
+
+    /// <summary>Only for a car stopped for longer or a bigger pile-up.</summary>
+    Less,
+
+    /// <summary>Never.</summary>
+    None
+}
+
 /// <summary>A driver of the field: kept between qualifying and the race (same name, colour and personality).</summary>
 public sealed record DriverEntry(string Name, Color Color, bool IsPlayer, int Seed);
 
@@ -58,6 +70,7 @@ public sealed record RaceSettings
     public TyreCompound StartCompound { get; init; } = TyreCompound.Soft;
     public double StartFuel { get; init; } = 1.0;
     public bool ManualGearbox { get; init; }
+    public VscSensitivity Vsc { get; init; } = VscSensitivity.Normal;
 
     /// <summary>Show the corner braking guide (braking zone on the track, target speed badge). H toggles it in the race.</summary>
     public bool BrakingGuide { get; init; } = true;
@@ -147,7 +160,7 @@ public sealed class Race
             State = RaceState.Running;
             Message(Settings.Session == SessionType.Practice
                     ? "FREE PRACTICE - press UP to leave the garage. ESC to finish."
-                    : $"QUALIFYING - {SessionLength / 60:0} min. Set your best lap! Press UP to leave the garage.",
+                    : $"QUALIFYING - {SessionLength / 60:0} min. Set your best lap! Press UP to leave the garage. To skip it: ESC, then E.",
                 Color.FromRgb(255, 220, 80), 6);
         }
         else
@@ -294,6 +307,54 @@ public sealed class Race
             car.PitRequested = true; // run done: in-lap
     }
 
+    /// <summary>The player skipped the rest of qualifying: the other drivers finish it at full computing speed.</summary>
+    public bool Skipping { get; private set; }
+
+    /// <summary>The player can still skip to the end of qualifying.</summary>
+    public bool CanSkip => Settings.Session == SessionType.Qualifying && !Skipping && !Player.Finished;
+
+    /// <summary>
+    /// Qualifying: the player is done. The best lap so far stands, a lap in progress is given up and the car goes back to
+    /// the garage; <see cref="Update"/> then runs the rest of the session for the others as fast as it can.
+    /// </summary>
+    public void SkipToEnd()
+    {
+        if (!CanSkip) return;
+        Paused = false;
+        Skipping = true;
+        PlaceInGarage(Player, Cars.IndexOf(Player));
+        Player.Stranded = false;
+        Player.TowRequested = false;
+        Player.PitRequested = false;
+        Player.BlueFlagFor = null;
+    }
+
+    /// <summary>Simulates for about <paramref name="budgetMs"/> ms of real time, until everyone is done and the results can be shown.</summary>
+    private void FastForward(double budgetMs)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (Skipping && clock.Elapsed.TotalMilliseconds < budgetMs)
+        {
+            Step(FixedStep);
+            // Nobody watches the cool-down laps: straight to the garage.
+            foreach (var c in Cars)
+                if (c.Finished && !c.InPitLane) PlaceInGarage(c, Cars.IndexOf(c));
+            if (Time > SessionLength + SkipOvertime) // somebody is stuck for good
+                foreach (var c in Cars.Where(c => !c.Finished))
+                    FinishSessionCar(c);
+            if (!Cars.All(c => c.Finished) || Time - PlayerFinishedAt < ResultsDelay) continue;
+            UpdateStandings();
+            _messages.Clear(); // all about the time that was skipped
+            Skipping = false;
+        }
+    }
+
+    /// <summary>Skipping qualifying waits at most this long (s of session time) after the flag for the last laps.</summary>
+    private const double SkipOvertime = 240;
+
+    /// <summary>The results come up this long (s) after the player finished.</summary>
+    public const double ResultsDelay = 2.5;
+
     private void FinishSessionCar(Car car)
     {
         car.Finished = true;
@@ -414,13 +475,10 @@ public sealed class Race
     public CornerAdvice PlayerAdvice { get; private set; }
 
     /// <summary>Number of red start lights currently lit (0-5); -1 after the start.</summary>
-    public int Lights => State != RaceState.Countdown ? -1 : Math.Min(5, (int)((CountdownTime - _lightsFrom) / 0.8));
+    public int Lights => State != RaceState.Countdown ? -1 : Math.Min(5, (int)(CountdownTime / 0.8));
 
-    /// <summary>Race time of the latest green light (0, or the red-flag restart).</summary>
+    /// <summary>Race time of the green light.</summary>
     public double GreenAt { get; private set; }
-
-    // CountdownTime when the current start sequence began (it accumulates over the start and every restart).
-    private double _lightsFrom;
 
     public double TimeRemaining => Settings.Session switch
     {
@@ -463,9 +521,14 @@ public sealed class Race
             Message("Too fast to change down - over-rev!", Color.FromRgb(255, 80, 80), 1.2);
     }
 
-    public void ToggleNextCompound()
+    /// <summary>Tyres for the player's next stop: hard, soft, none (keep these). Fixed once the crew is at work.</summary>
+    public void ToggleNextTyres()
     {
-        Player.NextCompound = Player.NextCompound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft;
+        var p = Player;
+        if (p.Pit == PitPhase.Service) return;
+        if (p.KeepTyres) (p.KeepTyres, p.NextCompound) = (false, TyreCompound.Hard);
+        else if (p.NextCompound == TyreCompound.Hard) p.NextCompound = TyreCompound.Soft;
+        else p.KeepTyres = true;
     }
 
     public void Message(string text, Color color, double duration = 3)
@@ -476,7 +539,12 @@ public sealed class Race
 
     public void Update(double dt)
     {
-        if (Paused || PitDialog != null) return;
+        if (Paused) return;
+        if (Skipping)
+        {
+            FastForward(40); // the screen still refreshes to show how far it is
+            return;
+        }
         _accumulator += Math.Min(dt, 0.1);
         while (_accumulator >= FixedStep)
         {
@@ -490,7 +558,7 @@ public sealed class Race
         if (State == RaceState.Countdown)
         {
             CountdownTime += dt;
-            if (CountdownTime - _lightsFrom >= 4.0 + _startHold)
+            if (CountdownTime >= 4.0 + _startHold)
             {
                 State = RaceState.Running;
                 GreenAt = Time;
@@ -520,7 +588,7 @@ public sealed class Race
             UpdateDrs(car, prevS);
             if (crossed) EndFuelLap(car);
             // Towed past the line: the lap only counts once the tow penalty has been served.
-            if (crossed && !RedFlag && car.Pit != PitPhase.TowPenalty)
+            if (crossed && car.Pit != PitPhase.TowPenalty)
             {
                 if (IsOpenSession) OnSessionLap(car);
                 else OnLapCompleted(car);
@@ -537,12 +605,6 @@ public sealed class Race
             if (FuelLapSpoiled(car)) car.LapFuelDirty = true;
         }
 
-        CheckPileUp(dt);
-        if (RedFlag && Time - _redFlagAt >= Physics.RedFlagStopTime)
-        {
-            RestartAfterRedFlag();
-            return;
-        }
         UpdateStuckCarWarning();
 
         if (!IsOpenSession && Settings.Mode == RaceMode.Time && !_timeExpired && Time >= Settings.Minutes * 60)
@@ -552,11 +614,11 @@ public sealed class Race
         }
 
         UpdateStandings();
-        PlayerAdvice = Player.Finished ? default : CornerAdvisor.Compute(Player, Track);
-        UpdateCrossingWarning();
+        PlayerAdvice = Player.Finished || Skipping ? default : CornerAdvisor.Compute(Player, Track);
+        if (!Skipping) UpdateCrossingWarning();
         foreach (var car in Cars) car.CoolDown(dt);
-        Ghost.Update(Player, Time, Player.Ai == null && !Player.Finished && !RedFlag && (!IsOpenSession || Player.LapValid));
-        Radio.Update();
+        Ghost.Update(Player, Time, Player.Ai == null && !Player.Finished && (!IsOpenSession || Player.LapValid));
+        if (!Skipping) Radio.Update();
         if (Player.Finished && State == RaceState.Running) State = RaceState.Finished;
     }
 
@@ -617,7 +679,7 @@ public sealed class Race
     /// - it is about to be lapped (race), or
     /// - it is on a slow lap (out lap / in lap in practice and qualifying, cool-down after the flag)
     ///   and the car behind is pushing (racing, or on a flying lap),
-    /// and that car is within <see cref="Physics.BlueFlagRange"/> metres behind.
+    /// and that car is within <see cref="Physics.BlueFlagRange"/> metres behind. Never under the VSC.
     /// </summary>
     /// <summary>Simulation switch (always on in the game).</summary>
     public static bool BlueFlagsEnabled = true;
@@ -633,7 +695,7 @@ public sealed class Race
         foreach (var car in Cars)
         {
             car.BlueFlagFor = null;
-            if (car.InPitLane || State != RaceState.Running) continue;
+            if (car.InPitLane || State != RaceState.Running || VscActive) continue; // no blue flags under the VSC, until the green flag
             var slowLap = car.Finished || IsOpenSession && (!car.LapValid || car.PitRequested);
             var bestGap = double.MaxValue;
             foreach (var other in Cars)
@@ -675,8 +737,8 @@ public sealed class Race
             // Detection line before the zone: the time gap to the car ahead decides (from lap 1 on).
             var gap = TimeGapToCarAhead(car);
             car.DrsAllowed = IsOpenSession
-                ? !FlagOut && !car.InPitLane && !VscActive && !RedFlag // practice / qualifying: DRS free to use in the zone
-                : !FlagOut && !car.InPitLane && !VscActive && !RedFlag && gap <= DrsGapSeconds;
+                ? !FlagOut && !car.InPitLane && !VscActive // practice / qualifying: DRS free to use in the zone
+                : !FlagOut && !car.InPitLane && !VscActive && gap <= DrsGapSeconds;
             if (IsOpenSession) return;
             if (car.IsPlayer && car.DrsAllowed)
                 Message($"DRS ENABLED ({gap:0.0}s) - press SPACE in the DRS zone", Color.FromRgb(80, 220, 255), 2.5);
@@ -847,7 +909,6 @@ public sealed class Race
         if (car.IsPlayer)
         {
             _playerWasInEntryGate = false;
-            if (car.Ai == null) OpenPitDialog(); // only a human driver gets the pit window
             Message(car.PitRequested
                     ? "Pit lane - limiter on. Crew is ready!"
                     : $"Unplanned stop! The crew needs {Physics.UnplannedCrewDelay:0}s to get ready",
@@ -898,7 +959,7 @@ public sealed class Race
                 car.Throttle = 0;
                 car.Brake = 1;
                 car.Steer = 0;
-                if (car.Finished) break;
+                if (car.Finished || car.IsPlayer && Skipping) break;
                 if (car.IsPlayer ? InputThrottle && car.Ai == null : Time >= car.GarageUntil) LeaveGarage(car);
                 break;
             case PitPhase.ToExit:
@@ -948,23 +1009,28 @@ public sealed class Race
 
     /// <summary>
     /// Fuel (tank fraction) the car should need to reach the finish: from its average use on its last clean laps (plus
-    /// <see cref="Physics.FuelMeasuredMargin"/>) when there are any, otherwise from the nominal burn rate.
+    /// <see cref="Physics.FuelMeasuredMargin"/>) when there are any, otherwise from the track's typical burn.
     /// </summary>
     public double FuelNeededToFinish(Car car)
     {
         if (IsOpenSession) return double.NaN;
-        var laps = EstimateRemainingDistance(car) / Track.Length;
-        return FuelPerLap(car) is { } perLap
-            ? laps * perLap * (1 + Physics.FuelMeasuredMargin)
-            : laps * Track.Length / Physics.FullTankRange * Physics.FuelBurnEstimate;
+        return FuelForDistance(Track, EstimateRemainingDistance(car), FuelPerLap(car));
     }
+
+    /// <summary>
+    /// Fuel (tank fraction, may be more than 1) for <paramref name="distance"/> metres, safety margin included.
+    /// <paramref name="perLap"/>: measured use per lap; null: the track's typical burn. Also used by the menu.
+    /// </summary>
+    public static double FuelForDistance(Track track, double distance, double? perLap) => perLap is { } used
+        ? distance / track.Length * used * (1 + Physics.FuelMeasuredMargin)
+        : distance / Physics.FullTankRange * track.Definition.FuelBurn * (1 + Physics.FuelEstimateMargin);
 
     /// <summary>Average fuel used per lap (tank fraction) over the car's last clean laps; null until one has been measured.</summary>
     public static double? FuelPerLap(Car car) => car.FuelLapHistory.Count > 0 ? car.FuelLapHistory.Average() : null;
 
     /// <summary>Anything this step that makes the lap unrepresentative for fuel use.</summary>
     private bool FuelLapSpoiled(Car car) =>
-        VscActive || RedFlag || State != RaceState.Running || car.InPitLane || car.OffTrack || car.Spinning || car.Stranded ||
+        VscActive || State != RaceState.Running || car.InPitLane || car.OffTrack || car.Spinning || car.Stranded ||
         car.EngineStopped || car.LastCarContact == Time || car.LastWallContact == Time;
 
     /// <summary>
@@ -986,97 +1052,72 @@ public sealed class Race
 
     // ------------------------------------------------------------------ pit stop plan (player)
 
-    /// <summary>The pit window shown when the player enters the pit lane; the race is frozen while it is open.</summary>
-    public PitPlan? PitDialog { get; private set; }
-
-    private PitPlan? _playerPlan;
-
-    /// <summary>Fuel steps offered in the pit window (tank fraction).</summary>
+    /// <summary>Fuel steps for the next stop (tank fraction).</summary>
     public const double PitFuelStep = 0.05;
 
-    private PitPlan DefaultPitPlan()
+    /// <summary>Fuel the car should use per lap, without a safety margin: measured, or the track's typical burn.</summary>
+    public double ExpectedFuelPerLap(Car car) => FuelPerLap(car) ?? Track.Length / Physics.FullTankRange * Track.Definition.FuelBurn;
+
+    /// <summary>
+    /// The fuel side of the player's next stop, for the HUD. Arrive: fuel expected in the tank at the box. Need: fuel needed
+    /// from there to the finish (NaN in practice / qualifying). Target: tank level after the stop (= Arrive: no fuel added).
+    /// </summary>
+    public readonly record struct FuelPlan(double Arrive, double Need, double Target, bool Auto)
+    {
+        public bool AddsFuel => Target > Arrive + 0.005;
+        public bool Enough => double.IsNaN(Need) || Target >= Need;
+    }
+
+    public FuelPlan PlayerFuelPlan()
     {
         var p = Player;
-        var need = FuelNeededToFinish(p);
-        double fuel;
-        if (double.IsNaN(need)) fuel = p.Fuel; // practice / qualifying: no race distance to cover
-        else if (need <= p.Fuel) fuel = p.Fuel; // already enough
-        else fuel = Math.Min(1, Math.Ceiling((need + 0.02) / PitFuelStep) * PitFuelStep); // enough plus a small margin
-        return new PitPlan
+        if (p.Pit == PitPhase.Service) return new FuelPlan(p.Fuel, FuelNeededToFinish(p), Math.Max(p.Fuel, p.PitRefuelTarget), false);
+        var boxS = Track.PitBoxS(PlayerPitBox);
+        var toBox = p.Pit switch
         {
-            Tyres = p.NextCompound == TyreCompound.Soft ? PitTyreChoice.Soft : PitTyreChoice.Hard,
-            FuelTarget = fuel,
-            Repair = p.Damage > 0.005
+            PitPhase.ToBox => Math.Max(0, boxS - Track.SignedS(p.TrackS)),
+            PitPhase.TowPenalty => 0,
+            _ => Track.DistanceToPitEntry(p.TrackS) + boxS - Track.PitEntryS
         };
+        var arrive = Math.Max(0, p.Fuel - toBox / Track.Length * ExpectedFuelPerLap(p));
+        var need = IsOpenSession ? double.NaN : FuelForDistance(Track, Math.Max(0, EstimateRemainingDistance(p) - toBox), FuelPerLap(p));
+        return new FuelPlan(arrive, need, Math.Max(arrive, p.NextFuelTarget ?? AutoFuelTarget(arrive, need)), p.NextFuelTarget == null);
     }
 
-    private void OpenPitDialog()
-    {
-        if (State != RaceState.Running) return;
-        PitDialog = DefaultPitPlan();
-    }
+    /// <summary>Just enough to finish plus a small margin, on the 5% grid; nothing when there is enough (or no race distance to cover).</summary>
+    private static double AutoFuelTarget(double fuel, double need) =>
+        double.IsNaN(need) || need <= fuel ? fuel : Math.Min(1, Math.Ceiling((need + 0.02) / PitFuelStep) * PitFuelStep);
 
-    /// <summary>Stationary time the plan would take (crew delay included).</summary>
-    public double PitPlanTime(PitPlan plan)
+    /// <summary>More / less fuel at the player's next stop, in 5% steps of the tank level; also while the crew is fuelling.</summary>
+    public void ChangeNextFuel(int direction)
     {
         var p = Player;
-        var tyres = plan.Tyres == PitTyreChoice.NoChange ? 0 : Physics.TyreChangeTime;
-        var repair = plan.Repair ? p.Damage * Physics.FullRepairTime : 0;
-        var fuel = Math.Max(0, plan.FuelTarget - p.Fuel) / Physics.RefuelRate;
-        var work = Math.Max(tyres, Math.Max(repair, fuel));
-        return work > 0 ? p.CrewDelay + work : 0;
-    }
-
-    public void PitDialogMove(int delta)
-    {
-        if (PitDialog is not { } d) return;
-        d.Row = (d.Row + delta + PitPlan.Rows) % PitPlan.Rows;
-    }
-
-    public void PitDialogChange(int delta)
-    {
-        if (PitDialog is not { } d) return;
-        switch (d.Row)
+        if (p.Finished || p.PitReleaseRequested) return;
+        var plan = PlayerFuelPlan();
+        var target = direction > 0
+            ? (Math.Floor(plan.Target / PitFuelStep + 1e-6) + 1) * PitFuelStep
+            : (Math.Ceiling(plan.Target / PitFuelStep - 1e-6) - 1) * PitFuelStep;
+        if (direction > 0 && target <= plan.Arrive + 0.005) target += PitFuelStep; // already (almost) there without fuelling
+        target = Math.Min(1, target);
+        if (p.Pit == PitPhase.Service)
         {
-            case 0:
-                d.Tyres = (PitTyreChoice)(((int)d.Tyres + delta + 3) % 3);
-                break;
-            case 1:
-            {
-                var min = Player.Fuel;
-                // Snap to the 5% grid, never below what is already in the tank.
-                var next = delta > 0
-                    ? Math.Floor((d.FuelTarget + 1e-6) / PitFuelStep) * PitFuelStep + PitFuelStep
-                    : Math.Ceiling((d.FuelTarget - 1e-6) / PitFuelStep) * PitFuelStep - PitFuelStep;
-                d.FuelTarget = Math.Clamp(next, min, 1);
-                break;
-            }
-            case 2:
-                if (Player.Damage > 0.005 && !Player.HasLostWheel) d.Repair = !d.Repair; // a missing wheel must be fitted
-                break;
+            p.PitRefuelTarget = Math.Max(p.Fuel, target);
+            if (!IsOpenSession) p.PitDuration = Math.Max(p.PitTimer, ServiceTime(p));
+            return;
         }
+        p.NextFuelTarget = target <= plan.Arrive + 0.005 ? 0 : target; // 0: no fuel, however empty the tank gets
     }
 
-    /// <summary>Fuel row shortcut: exactly what is needed to finish (plus a small margin).</summary>
-    public void PitDialogFuelNeeded()
+    /// <summary>Time in the box until all the work is done; 0 when there is nothing to do.</summary>
+    private static double ServiceTime(Car car)
     {
-        if (PitDialog is not { } d) return;
-        d.FuelTarget = DefaultPitPlan().FuelTarget;
+        var fuel = Math.Max(0, car.PitRefuelTarget - car.Fuel) / Physics.RefuelRate;
+        var fuelDone = fuel > 0 ? Math.Max(car.PitTimer, car.CrewDelay) + fuel : 0;
+        var work = Math.Max(fuelDone, Math.Max(car.TyresDoneAt, car.RepairDoneAt));
+        return work > car.CrewDelay ? work : 0;
     }
 
-    public void PitDialogConfirm()
-    {
-        if (PitDialog is not { } d) return;
-        _playerPlan = d;
-        PitDialog = null;
-        var work = new List<string>();
-        if (d.Tyres != PitTyreChoice.NoChange) work.Add($"{d.Tyres.ToString().ToUpperInvariant()} tyres");
-        if (d.FuelTarget > Player.Fuel + 1e-6) work.Add($"fuel to {d.FuelTarget * 100:0}%");
-        if (d.Repair) work.Add("repairs");
-        Message(work.Count == 0 ? "Plan: drive through - no work" : "Plan: " + string.Join(", ", work), Color.FromRgb(255, 220, 80), 3);
-    }
-
-    /// <summary>Player in the box: stop fuelling now and release the car as soon as the tyres are on.</summary>
+    /// <summary>Player in the box: stop fuelling now and release the car as soon as the tyres and repairs are done.</summary>
     private void RequestPitRelease()
     {
         var p = Player;
@@ -1085,8 +1126,10 @@ public sealed class Race
         p.PitRefuelTarget = p.Fuel;
         p.PitDuration = Math.Max(p.PitTimer, Math.Max(p.TyresDoneAt, p.RepairDoneAt));
         var shortOfFuel = p.Fuel < FuelNeededToFinish(p);
-        if (p.PitTimer < p.TyresDoneAt || p.PitTimer < p.RepairDoneAt)
-            Message("Fuelling stopped - releasing as soon as the tyres and repairs are done", Color.FromRgb(255, 220, 80), 2.5);
+        if (p.PitTimer < p.RepairDoneAt)
+            Message("Fuelling stopped - releasing after the repairs (accelerate to skip them)", Color.FromRgb(255, 220, 80), 2.5);
+        else if (p.PitTimer < p.TyresDoneAt)
+            Message("Fuelling stopped - releasing as soon as the tyres are on", Color.FromRgb(255, 220, 80), 2.5);
         if (shortOfFuel)
             Message($"Warning: {p.Fuel * 100:0}% may not be enough to finish (need ~{FuelNeededToFinish(p) * 100:0}%)",
                 Color.FromRgb(255, 120, 60), 4);
@@ -1111,34 +1154,30 @@ public sealed class Race
         }
 
         var remaining = EstimateRemainingDistance(car);
-        // Computer drivers take what they need and always fit tyres and repair; the player follows the plan
-        // chosen in the pit window (P still stops fuelling early).
+        // Computer drivers take what they need and always fit tyres; the player follows the plan set on the HUD (P still
+        // stops fuelling early). Damage is always repaired.
         if (car.IsPlayer && car.Ai == null)
         {
-            var plan = _playerPlan ?? DefaultPitPlan();
-            car.PitRefuelTarget = Math.Max(car.Fuel, plan.FuelTarget);
-            // "No fuel" chosen at the pit entry: ignore what was burnt driving down the lane.
+            var need = FuelNeededToFinish(car);
+            car.PitRefuelTarget = Math.Max(car.Fuel, car.NextFuelTarget ?? AutoFuelTarget(car.Fuel, need));
             if (car.PitRefuelTarget < car.Fuel + 0.005) car.PitRefuelTarget = car.Fuel;
-            car.PitChangeTyres = plan.Tyres != PitTyreChoice.NoChange;
-            if (car.PitChangeTyres) car.NextCompound = plan.Tyres == PitTyreChoice.Soft ? TyreCompound.Soft : TyreCompound.Hard;
-            car.PitDoRepair = plan.Repair && car.Damage > 0 || car.HasLostWheel; // never sent out on three wheels
-            _playerPlan = null;
+            car.PitChangeTyres = !car.KeepTyres;
         }
         else
         {
             car.PitRefuelTarget = Math.Clamp(remaining / Physics.FullTankRange * 1.08 + 0.03, car.Fuel, 1);
             car.PitChangeTyres = true;
-            car.PitDoRepair = true;
         }
+        car.PitFitWheel = car.HasLostWheel;
+        car.PitDamage = car.Damage;
+        car.PitThrottleArmed = false;
         car.PitReleaseRequested = false;
         car.FuelEnoughAnnounced = false;
         car.Pit = PitPhase.Service;
         car.Speed = 0;
         car.PitTimer = 0;
-        car.PitRepairTime = car.PitDoRepair ? car.Damage * Physics.FullRepairTime : 0;
-        var work = Math.Max(Math.Max(car.PitChangeTyres ? Physics.TyreChangeTime : 0, car.PitRepairTime),
-            (car.PitRefuelTarget - car.Fuel) / Physics.RefuelRate);
-        car.PitDuration = work > 0 ? car.CrewDelay + work : 0; // nothing to do: drive straight through the box
+        car.PitRepairTime = car.Damage * Physics.FullRepairTime;
+        car.PitDuration = ServiceTime(car); // nothing to do: drive straight through the box
         // Practice / qualifying: no hurry - the car stays in the box until the driver presses P.
         if (IsOpenSession && car.IsPlayer) car.PitDuration = double.PositiveInfinity;
         car.PitStops++;
@@ -1147,8 +1186,17 @@ public sealed class Race
         car.Heading = Track.TangentAt(boxS).Angle;
         if (car.IsPlayer)
             Message((car.CrewDelay > 0 ? $"Crew wasn't ready - +{car.CrewDelay:0}s! " : "Box! ") +
-                    (car.PitRefuelTarget > car.Fuel + 1e-6 ? "P stops fuelling and releases the car" : "Release as soon as the work is done"),
+                    ServicePlanText(car),
                 car.CrewDelay > 0 ? Color.FromRgb(255, 120, 60) : Color.FromRgb(255, 220, 80), 4);
+    }
+
+    private static string ServicePlanText(Car car)
+    {
+        var work = new List<string>();
+        if (car.PitChangeTyres) work.Add($"{(car.NextCompound == TyreCompound.Soft ? "SOFT" : "HARD")} tyres");
+        if (car.PitRefuelTarget > car.Fuel + 1e-6) work.Add($"fuel to {car.PitRefuelTarget * 100:0}%");
+        if (car.PitRepairTime > 0.05) work.Add("repairs");
+        return work.Count == 0 ? "No work planned" : string.Join(", ", work);
     }
 
     private void UpdateService(Car car, double dt)
@@ -1158,10 +1206,26 @@ public sealed class Race
         car.Steer = 0;
         car.PitTimer += dt;
         if (car.PitTimer > car.CrewDelay) car.Fuel = MathUtil.MoveTowards(car.Fuel, car.PitRefuelTarget, Physics.RefuelRate * dt);
-        if (car.PitDoRepair && car.Damage > 0 && car.PitTimer >= car.RepairDoneAt)
+        // The missing wheel goes on with the tyres; the rest of the damage is worked off steadily, so a driver who leaves early
+        // keeps what has been fixed so far.
+        if (car.HasLostWheel && car.PitTimer >= car.TyresDoneAt) car.LostWheel = WheelPosition.None;
+        if (car.Damage > 0 && car.PitTimer > car.CrewDelay)
         {
-            car.Repair();
-            if (car.IsPlayer && car.PitRepairTime > 0.05) Message("Repairs done - car fixed", Color.FromRgb(120, 255, 120), 2);
+            car.Damage = car.PitDamage * Math.Clamp((car.RepairDoneAt - car.PitTimer) / car.PitRepairTime, 0, 1);
+            if (car.Damage <= 0 && car.IsPlayer && car.PitRepairTime > 0.05) Message("Repairs done - car fixed", Color.FromRgb(120, 255, 120), 2);
+        }
+
+        if (car.IsPlayer && car.Ai == null)
+        {
+            // Accelerating skips the rest of the repairs once the tyres are on and the fuel is in. A throttle still held from
+            // the drive in does not count.
+            if (!InputThrottle) car.PitThrottleArmed = true;
+            else if (car.PitThrottleArmed && car.PitCanLeave)
+            {
+                car.PitDuration = car.PitTimer;
+                if (car.Damage > 0.005)
+                    Message($"Repairs cut short - {car.Damage * 100:0}% damage left", Color.FromRgb(255, 160, 60), 3);
+            }
         }
 
         if (car.IsPlayer && !car.FuelEnoughAnnounced && !car.PitReleaseRequested && car.PitRefuelTarget > car.Fuel + 1e-6 &&
@@ -1179,7 +1243,6 @@ public sealed class Race
             car.TyreWear = 0;
         }
 
-        if (car.PitDoRepair) car.Repair();
         car.Fuel = Math.Max(car.Fuel, car.PitRefuelTarget);
         car.PitRequested = false;
         car.PitReleaseRequested = false;
@@ -1188,7 +1251,10 @@ public sealed class Race
         if (car.IsPlayer)
         {
             Message($"Stationary {car.PitDuration:0.0}s - go go go! Follow the lane to the exit", Color.FromRgb(255, 220, 80));
-            if (car.PitChangeTyres) car.NextCompound = car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft;
+            // A new plan for the next stop: the other compound, fuel automatic.
+            car.NextCompound = car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft;
+            car.KeepTyres = false;
+            car.NextFuelTarget = null;
         }
     }
 
@@ -1200,7 +1266,17 @@ public sealed class Race
     /// <summary>"VSC ending": the green flag comes in a few seconds.</summary>
     public bool VscEnding => _vsc == VscPhase.Ending;
 
-    private enum VscPhase { None, Deployed, Ending }
+    /// <summary>The danger is gone: only the leader is held to the limit, the others close up behind it in the marked order (also while "VSC ending").</summary>
+    public bool VscOrdering => (_vsc is VscPhase.Ordering or VscPhase.Ending) && !IsOpenSession;
+
+    /// <summary>The car that leads the field under the VSC (first in the marked order), or null.</summary>
+    public Car? VscLeader => VscActive ? _vscOrder.FirstOrDefault() : null;
+
+    /// <summary>Held to <see cref="Physics.VscSpeed"/>: everyone on track while there is danger, then only the leader (and any car that got ahead of it).</summary>
+    public bool VscLimited(Car car) => VscActive && !car.InPitLane && (!VscOrdering || VscLeader is not { } leader || car.Progress >= leader.Progress && !car.Finished);
+
+    /// <summary>Danger: a car is stopped or spun round. Ordering: track clear, the field closes up behind the leader. Ending: green flag in a few seconds.</summary>
+    private enum VscPhase { None, Danger, Ordering, Ending }
 
     private VscPhase _vsc;
     private double _vscEndAt;
@@ -1211,22 +1287,58 @@ public sealed class Race
     /// <summary>Race time the VSC was last deployed (or re-triggered by a new incident).</summary>
     private double _vscSince;
 
-    /// <summary>Running order marked when the VSC came out, leader first (cars stopped then are left out; cars that pit or stop later drop out).</summary>
+    /// <summary>
+    /// Running order marked when the VSC came out, leader first. Cars that pit, stop or finish drop out; a car that
+    /// (re)joins the track is added where it is then.
+    /// </summary>
     private readonly List<Car> _vscOrder = new();
 
     /// <summary>Car that gained places under the VSC → the car (nearest behind it) it must let back past.</summary>
     private readonly Dictionary<Car, Car> _vscGiveBack = new();
 
-    /// <summary>Race time the VSC could have ended if the places had been given back (NaN: not waiting).</summary>
-    private double _vscWaitSince = double.NaN;
+    /// <summary>Race time a car was last stopped or spun round on track.</summary>
+    private double _vscDangerAt;
+
+    /// <summary>Race time the field started to be put in order.</summary>
+    private double _vscOrderSince;
+
+    /// <summary>
+    /// Lapped cars waved by under this VSC (once each) → the whole laps the car was behind the leader then, or 0 once it
+    /// has passed the leader on the road and so has a lap back.
+    /// </summary>
+    private readonly Dictionary<Car, int> _vscWaveBy = new();
+
+    /// <summary>Lapped car that may overtake the queue and the leader now, to get a lap back.</summary>
+    public bool VscWavedBy(Car car) => VscOrdering && !FlagOut && _vscWaveBy.TryGetValue(car, out var laps) && laps > 0;
+
+    /// <summary><paramref name="car"/> is waved by and <paramref name="other"/> is a lap (or more) ahead of it in the race: passing it gains no place.</summary>
+    public bool VscWavingPast(Car car, Car other) => VscWavedBy(car) && other.Progress - car.Progress > Track.Length / 2;
+
+    /// <summary>Waved-by cars on track that have not passed the leader yet: the VSC waits for them.</summary>
+    private bool VscWaveByPending => _vscOrder.Any(VscWavedBy);
 
     private double _lastGiveBackMessage = double.NegativeInfinity;
 
-    /// <summary>The car <paramref name="car"/> must let past to give back a place it gained under the VSC, or null.</summary>
-    public Car? VscGiveBackTo(Car car) => _vscGiveBack.GetValueOrDefault(car);
+    /// <summary>The car <paramref name="car"/> must let past to give back a place it gained under the VSC, or null. Nobody changes place while there is danger.</summary>
+    public Car? VscGiveBackTo(Car car) => VscOrdering ? _vscGiveBack.GetValueOrDefault(car) : null;
 
-    /// <summary>Under the VSC, <paramref name="car"/> may pass <paramref name="other"/> only to take back a place it lost, or when it limps on three wheels.</summary>
-    public bool VscMayPass(Car car, Car other) => other.HasLostWheel || _vscGiveBack.TryGetValue(other, out var to) && to == car;
+    /// <summary>
+    /// Under the VSC, <paramref name="car"/> may pass <paramref name="other"/> only when it limps on three wheels or, once
+    /// the danger is gone, to take back a place it lost, to get past a lapped or finished car in the queue, or when it is
+    /// waved by and <paramref name="other"/> is a lap (or more) ahead of it. A waved-by car is not passed back, unless it crawls.
+    /// </summary>
+    public bool VscMayPass(Car car, Car other)
+    {
+        if (other.HasLostWheel) return true;
+        if (!VscOrdering) return false;
+        if (other.Finished || VscGiveBackTo(other) == car) return true;
+        if (_vscGiveBack.ContainsKey(car)) return false;
+        if (VscWavingPast(car, other)) return true;
+        return IsLapped(other, car) && (!VscWavedBy(other) || VscWavedBy(car) || other.Speed < 12);
+    }
+
+    /// <summary><paramref name="car"/> is ahead of <paramref name="by"/> on the road but behind it in the race.</summary>
+    private bool IsLapped(Car car, Car by) => car.Progress < by.Progress - 10 && Track.SignedDelta(car.TrackS, by.TrackS) > 0;
 
     private static bool InVscOrder(Car c) => !c.Finished && !c.InPitLane && !c.Stranded && !c.HasLostWheel;
 
@@ -1236,27 +1348,23 @@ public sealed class Race
     /// <summary>
     /// Virtual safety car. It comes out when a car (still racing, on track) has been stopped for more than
     /// <see cref="Physics.VscStopTime"/> s, or when <see cref="Physics.VscSpinningCars"/> or more cars have spun round on
-    /// track at the same time (turned more than 90° away from the direction of the track). It stays out while any car on track is stopped, and for at least
-    /// <see cref="Physics.VscMinTime"/> s in all, and until every car is back in the running order marked when it came
-    /// out (<see cref="UpdateVscOrder"/>); then "VSC ending" and the green flag. While it is out, every car on track is
-    /// held to <see cref="Physics.VscSpeed"/>, slowing down to it gradually, and runs single file (<see cref="AiDriver"/>).
+    /// track at the same time (turned more than 90° away from the direction of the track). <see cref="RaceSettings.Vsc"/>
+    /// raises both limits, or switches it off.
+    /// <para>Danger: while any car on track is stopped or spun round, every car is held to <see cref="Physics.VscSpeed"/>
+    /// (slowing down to it gradually), runs single file (<see cref="AiDriver"/>) and keeps its place.</para>
+    /// <para>Ordering: once the track is clear only the leader is held to the limit. The others close up behind it, in the
+    /// order marked when the VSC came out (<see cref="UpdateVscOrder"/>), for at most <see cref="Physics.VscOrderMaxTime"/> s.
+    /// Lapped cars are waved by meanwhile: they may pass the leader to get a lap back (<see cref="WaveLappedCarsBy"/>).
+    /// Then "VSC ending" and the green flag, never less than <see cref="Physics.VscMinTime"/> s after the last incident.
+    /// Practice and qualifying have no order: everyone keeps to the limit until the green flag.</para>
     /// </summary>
     private void UpdateVsc(double dt)
     {
-        if (RedFlag)
-        {
-            _vsc = VscPhase.None;
-            ClearVscOrder();
-            _spinningCars = 0;
-            foreach (var c in Cars)
-            {
-                c.StoppedTimer = 0;
-                c.DrsAllowed = false;
-                c.KersVscCharge = false;
-                c.SpeedCap = c.InPitLane ? double.PositiveInfinity : Math.Max(0, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.RedFlagSlowRate * dt);
-            }
-            return;
-        }
+        // Without a VSC the stop timers still run: the marshals need them (gridlock).
+        var enabled = Settings.Vsc != VscSensitivity.None;
+        var less = Settings.Vsc == VscSensitivity.Less;
+        var stopTime = less ? Physics.VscLessStopTime : Physics.VscStopTime;
+        var spinningCars = less ? Physics.VscLessSpinningCars : Physics.VscSpinningCars;
 
         // Danger: a car stopped on the track. A long stop (or several cars spinning at once) is a new incident.
         var danger = false;
@@ -1267,12 +1375,12 @@ public sealed class Race
             var before = c.StoppedTimer;
             c.StoppedTimer = stopped ? c.StoppedTimer + dt : 0;
             danger |= stopped;
-            if (before <= Physics.VscStopTime && c.StoppedTimer > Physics.VscStopTime) stoppedCar = c;
+            if (enabled && before <= stopTime && c.StoppedTimer > stopTime) stoppedCar = c;
         }
         // A real spin: the car ends up turned more than 90° away from the direction of the track (a brief yaw kick
         // from a bump does not count; both cars in an ordinary hit "spin" for a moment).
         var spinning = Cars.Count(c => !c.Finished && !c.InPitLane && Vec2.Dot(c.Forward, Track.Tangents[c.TrackIndex]) < 0);
-        var pileUp = spinning >= Physics.VscSpinningCars && _spinningCars < Physics.VscSpinningCars;
+        var pileUp = enabled && spinning >= spinningCars && _spinningCars < spinningCars;
         _spinningCars = spinning;
 
         if (stoppedCar != null || pileUp)
@@ -1280,43 +1388,57 @@ public sealed class Race
             if (_vsc == VscPhase.None)
             {
                 VscCount++;
-                // Mark the running order; cars stopped on track are left out.
-                _vscOrder.Clear();
-                _vscOrder.AddRange(Cars.Where(c => InVscOrder(c) && c.Velocity.Length >= Physics.VscStopSpeed).OrderByDescending(c => c.Progress));
+                ClearVscOrder(); // UpdateVscOrder marks the running order; cars stopped on track are left out
+                _vscWaveBy.Clear();
                 var why = pileUp ? "cars spinning" : stoppedCar!.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track";
                 Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking", Color.FromRgb(255, 210, 40), 4);
             }
-            else if (_vsc == VscPhase.Ending)
-                Message("VSC - back out, new incident", Color.FromRgb(255, 210, 40), 3);
-            _vsc = VscPhase.Deployed;
             _vscSince = Time;
+            if (_vsc == VscPhase.None) _vsc = VscPhase.Danger;
+        }
+
+        danger |= spinning > 0;
+        if (danger) _vscDangerAt = Time;
+        if (danger && (_vsc is VscPhase.Ordering or VscPhase.Ending))
+        {
+            _vsc = VscPhase.Danger;
+            Message($"VSC: danger on track again - limit {Physics.VscSpeed * 3.6:0} km/h for everyone", Color.FromRgb(255, 210, 40), 3);
         }
 
         UpdateVscOrder();
-        var minTimeDone = Time - _vscSince >= Physics.VscMinTime - Physics.VscEndingTime;
-        if (_vsc == VscPhase.Deployed && !danger && minTimeDone && _vscGiveBack.Count > 0)
+        UpdateWaveBy();
+        var orderTimeUp = Time - _vscOrderSince >= (VscWaveByPending ? Physics.VscWaveByMaxTime : Physics.VscOrderMaxTime);
+        if (VscOrdering && orderTimeUp && _vscGiveBack.Count > 0)
         {
-            // Everything is safe, but places gained under the VSC have not been given back yet: wait (not for ever).
-            if (double.IsNaN(_vscWaitSince)) _vscWaitSince = Time;
-            else if (Time - _vscWaitSince >= Physics.VscGiveBackMaxTime)
-            {
-                Message("VSC: places not given back - order accepted as it is", Color.FromRgb(255, 160, 60), 3);
-                ClearVscOrder();
-            }
+            Message("VSC: places not given back - order accepted as it is", Color.FromRgb(255, 160, 60), 3);
+            ClearVscOrder();
+            UpdateVscOrder(); // mark the order as it is now
         }
-        else _vscWaitSince = double.NaN;
 
         switch (_vsc)
         {
-            // Ending early enough that the green flag comes no sooner than VscMinTime after the incident,
-            // and only once everyone is back in the order marked when it came out.
-            case VscPhase.Deployed when !danger && minTimeDone && _vscGiveBack.Count == 0:
+            case VscPhase.Danger when Time - _vscDangerAt >= Physics.VscClearTime:
+                _vsc = VscPhase.Ordering;
+                _vscOrderSince = Time;
+                var wavedBy = WaveLappedCarsBy();
+                if (VscWavedBy(Player))
+                    Message("TRACK CLEAR - you are waved by: pass the queue and the leader to get a lap back", Color.FromRgb(80, 255, 80), 5);
+                else if (!IsOpenSession)
+                    Message(VscLeader == Player
+                        ? $"TRACK CLEAR - you lead: hold {Physics.VscSpeed * 3.6:0} km/h while the field closes up"
+                        : "TRACK CLEAR - close up behind the leader, no overtaking", Color.FromRgb(255, 210, 40), 4);
+                if (wavedBy.Count > 0 && !wavedBy.Contains(Player))
+                    Message(wavedBy.Count == 1 ? $"{wavedBy[0].Name} is waved by: let it pass" : $"{wavedBy.Count} lapped cars are waved by: let them pass", Color.FromRgb(255, 210, 40), 4);
+                break;
+            // Early enough that the green flag comes no sooner than VscMinTime after the incident, and only once the field is in order.
+            case VscPhase.Ordering when Time - _vscSince >= Physics.VscMinTime - Physics.VscEndingTime &&
+                                        (IsOpenSession || orderTimeUp || _vscGiveBack.Count == 0 && !VscWaveByPending && VscClosedUp()):
                 _vsc = VscPhase.Ending;
                 _vscEndAt = Time + Physics.VscEndingTime;
                 Message("VSC ENDING - get ready", Color.FromRgb(255, 210, 40), 3);
                 break;
-            case VscPhase.Ending when danger || _vscGiveBack.Count > 0:
-                _vsc = VscPhase.Deployed;
+            case VscPhase.Ending when !IsOpenSession && _vscGiveBack.Count > 0:
+                _vsc = VscPhase.Ordering;
                 break;
             case VscPhase.Ending when Time >= _vscEndAt:
                 _vsc = VscPhase.None;
@@ -1328,17 +1450,53 @@ public sealed class Race
         foreach (var c in Cars)
         {
             c.KersVscCharge = VscActive;
-            c.SpeedCap = VscActive && !c.InPitLane
+            c.SpeedCap = VscLimited(c)
                 ? Math.Max(Physics.VscSpeed, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.VscSlowRate * dt)
                 : double.PositiveInfinity;
         }
+    }
+
+    /// <summary>
+    /// The danger is gone: every car a lap or more behind the leader is waved by, once per VSC. It may overtake the queue
+    /// and the leader (<see cref="VscMayPass"/>), which puts it a lap less behind, and then drives round to the back of
+    /// the queue. A car in the pits may do so when it comes out. Not after the chequered flag. Returns the cars waved by.
+    /// </summary>
+    private List<Car> WaveLappedCarsBy()
+    {
+        if (IsOpenSession || FlagOut || VscLeader is not { } leader) return new List<Car>();
+        var lapped = Cars.Where(c => !c.Finished && leader.Progress - c.Progress >= Track.Length && !_vscWaveBy.ContainsKey(c)).ToList();
+        foreach (var c in lapped) _vscWaveBy[c] = (int)((leader.Progress - c.Progress) / Track.Length);
+        return lapped;
+    }
+
+    /// <summary>Waved-by cars that are past the leader on the road have their lap back.</summary>
+    private void UpdateWaveBy()
+    {
+        if (VscLeader is not { } leader) return;
+        foreach (var c in Cars)
+        {
+            if (!VscWavedBy(c) || leader.Progress - c.Progress > _vscWaveBy[c] * Track.Length - 8) continue;
+            _vscWaveBy[c] = 0;
+            if (c == Player) Message("YOU GOT YOUR LAP BACK - drive round and join the back of the queue", Color.FromRgb(80, 255, 80), 4);
+        }
+    }
+
+    /// <summary>Every car on the leader's lap is within <see cref="Physics.VscQueueGap"/> m of the car ahead of it in the marked order.</summary>
+    private bool VscClosedUp()
+    {
+        for (var i = 1; i < _vscOrder.Count; i++)
+        {
+            if (_vscWaveBy.ContainsKey(_vscOrder[i])) continue; // still driving round to the back: no waiting for it
+            if (_vscOrder[0].Progress - _vscOrder[i].Progress > Track.Length * 0.9) continue; // about a lap down: no waiting for it
+            if (_vscOrder[i - 1].Progress - _vscOrder[i].Progress > Physics.VscQueueGap) return false;
+        }
+        return true;
     }
 
     private void ClearVscOrder()
     {
         _vscOrder.Clear();
         _vscGiveBack.Clear();
-        _vscWaitSince = double.NaN;
     }
 
     /// <summary>
@@ -1350,6 +1508,14 @@ public sealed class Race
         _vscGiveBack.Clear();
         if (!VscActive) return;
         _vscOrder.RemoveAll(c => !InVscOrder(c)); // pitted, stopped or finished since: out of the order
+        foreach (var c in Cars)
+        {
+            // Just marked, or back on track: takes the place where it is now.
+            if (!InVscOrder(c) || c.Velocity.Length < Physics.VscStopSpeed || _vscOrder.Contains(c)) continue;
+            var at = _vscOrder.FindIndex(o => o.Progress < c.Progress);
+            if (at < 0) at = _vscOrder.Count;
+            _vscOrder.Insert(at, c);
+        }
         for (var j = 1; j < _vscOrder.Count; j++)
         {
             var b = _vscOrder[j];
@@ -1362,13 +1528,15 @@ public sealed class Race
             if (to != null) _vscGiveBack[b] = to;
         }
 
-        if (Player.Ai != null || Time - _lastGiveBackMessage < 3) return;
+        if (Player.Ai != null || IsOpenSession || Time - _lastGiveBackMessage < (VscOrdering ? 3 : 8)) return;
         if (_vscGiveBack.TryGetValue(Player, out var owed))
         {
             _lastGiveBackMessage = Time;
-            Message($"VSC: you gained a place - slow down and let {owed.Name} back past", Color.FromRgb(255, 160, 60), 3);
+            Message(VscOrdering
+                ? $"VSC: you gained a place - slow down and let {owed.Name} back past"
+                : $"VSC: no overtaking - you give the place back to {owed.Name} once the track is clear", Color.FromRgb(255, 160, 60), 3);
         }
-        else if (_vscGiveBack.FirstOrDefault(kv => kv.Value == Player).Key is { } giver)
+        else if (VscOrdering && _vscGiveBack.FirstOrDefault(kv => kv.Value == Player).Key is { } giver)
         {
             _lastGiveBackMessage = Time;
             Message($"VSC: {giver.Name} gives your place back - pass it", Color.FromRgb(255, 210, 40), 3);
@@ -1508,7 +1676,7 @@ public sealed class Race
     private void UpdateStranded(Car car, double dt)
     {
         // Also once the player has finished (State is Finished then): the others are still racing.
-        if (car.InPitLane || State == RaceState.Countdown || RedFlag)
+        if (car.InPitLane || State == RaceState.Countdown)
         {
             car.StuckTimer = 0;
             return;
@@ -1569,7 +1737,7 @@ public sealed class Race
     /// </summary>
     public void RequestTow(Car car)
     {
-        if (car.TowRequested || car.Finished || car.InPitLane || State == RaceState.Countdown || RedFlag) return;
+        if (car.TowRequested || car.Finished || car.InPitLane || State == RaceState.Countdown) return;
         if (!car.Stranded && car.Velocity.Length > Physics.TowRequestSpeed)
         {
             if (car.IsPlayer) Message("Stop the car first to call the tow truck (G)", Color.FromRgb(255, 160, 60), 2);
@@ -1648,8 +1816,6 @@ public sealed class Race
                 ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({Physics.TowPenaltyFactor:0.#}x the {drive:0.0}s drive), then the crew takes over"
                 : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s",
             car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), 4);
-        // The player plans the stop while the car is on the truck (the race is frozen while the window is open).
-        if (car.IsPlayer && car.Ai == null && !IsOpenSession) OpenPitDialog();
     }
 
     private static void WaitForMarshals(Car car)
@@ -1701,91 +1867,8 @@ public sealed class Race
     {
         var p = Player;
         var gap = double.NaN;
-        PlayerStuckCarAhead = p.Finished || p.Stranded || RedFlag ? null : StrandedAhead(p, Physics.StuckCarWarningDistance, out gap);
+        PlayerStuckCarAhead = p.Finished || p.Stranded ? null : StrandedAhead(p, Physics.StuckCarWarningDistance, out gap);
         PlayerStuckCarGap = PlayerStuckCarAhead != null ? Math.Max(0, gap) : double.NaN;
-    }
-
-    // ------------------------------------------------------------------ red flag
-
-    /// <summary>Red flag: the race is suspended, every car stops, then the field is put back on the grid.</summary>
-    public bool RedFlag { get; private set; }
-
-    /// <summary>Times the red flag came out in this race.</summary>
-    public int RedFlagCount { get; private set; }
-
-    private double _redFlagAt;
-    private double _pileUpTimer;
-
-    /// <summary>
-    /// A stranded car that has caused a pile-up (several cars stopped around it) brings out the red flag.
-    /// Races only, and never once the chequered flag is out.
-    /// </summary>
-    private void CheckPileUp(double dt)
-    {
-        if (IsOpenSession || RedFlag || FlagOut || State != RaceState.Running)
-        {
-            _pileUpTimer = 0;
-            return;
-        }
-
-        Car? cause = null;
-        foreach (var s in Cars)
-        {
-            if (!s.Stranded || s.Finished) continue;
-            var stopped = 1; // the stranded car itself
-            foreach (var o in Cars)
-            {
-                if (o == s || o.InPitLane || o.Finished || o.Speed >= Physics.PileUpSpeed) continue;
-                if ((o.Position - s.Position).Length >= Physics.PileUpRadius) continue;
-                if (Track.HasBridge && Math.Abs(Track.SignedDelta(o.TrackS, s.TrackS)) > 60) continue; // other level
-                stopped++;
-            }
-
-            if (stopped >= Physics.PileUpCars) cause = s;
-        }
-
-        _pileUpTimer = cause != null ? _pileUpTimer + dt : 0;
-        if (_pileUpTimer < Physics.PileUpTime) return;
-
-        _pileUpTimer = 0;
-        RedFlag = true;
-        RedFlagCount++;
-        _redFlagAt = Time;
-        Message($"RED FLAG - pile-up at {cause!.Name}'s car! Race suspended, return to the grid", Color.FromRgb(255, 60, 60), 5);
-    }
-
-    /// <summary>
-    /// After the red flag: the field lines up on the grid in the order of the last lap completed (laps first, then
-    /// who crossed the line first; nobody yet: the starting grid) and the race restarts from the lights. Each car
-    /// keeps its laps; the run to the line does not count as a lap, like at the start.
-    /// </summary>
-    private void RestartAfterRedFlag()
-    {
-        var order = Cars.Where(c => !c.Finished)
-            .OrderByDescending(c => c.LapsCompleted)
-            .ThenBy(c => c.LapStartTime)
-            .ThenBy(c => c.Number)
-            .ToList();
-        for (var g = 0; g < order.Count; g++)
-        {
-            var (s, lateral) = GridSlot(g);
-            var c = order[g];
-            c.PlaceOnGridForRestart(Track, s, lateral, c.LapsCompleted * Track.Length + s, Time);
-        }
-
-        RedFlag = false;
-        _vsc = VscPhase.None;
-        ClearVscOrder();
-        _pileUpTimer = 0;
-        _playerWasInEntryGate = false;
-        _contactSeen.Clear();
-        _contactPeak.Clear();
-        LooseWheels.Clear();
-        PlayerStuckCarAhead = null;
-        State = RaceState.Countdown;
-        _lightsFrom = CountdownTime;
-        UpdateStandings();
-        Message($"RESTART - you line up P{PositionOf(Player)}. Wait for the lights!", Color.FromRgb(255, 220, 80), 5);
     }
 
     private void ResolveCollisions()
@@ -2012,29 +2095,6 @@ public sealed class Race
         var avg = Time > 10 && leader.Progress > 100 ? Math.Max(leader.Progress / Time, 20) : 40;
         return $"+{(ClassifiedDistance(leader) - ClassifiedDistance(car)) / avg:0.0}";
     }
-}
-
-public enum PitTyreChoice
-{
-    NoChange,
-    Soft,
-    Hard
-}
-
-/// <summary>What the player asks the crew to do at this stop.</summary>
-public sealed class PitPlan
-{
-    public const int Rows = 3;
-
-    /// <summary>Highlighted row in the pit window: 0 tyres, 1 fuel, 2 repairs.</summary>
-    public int Row { get; set; }
-
-    public PitTyreChoice Tyres { get; set; }
-
-    /// <summary>Tank level (fraction) to fill up to.</summary>
-    public double FuelTarget { get; set; }
-
-    public bool Repair { get; set; }
 }
 
 /// <summary>A wheel torn off a car: it rolls away and lies there until the marshals clear it.</summary>

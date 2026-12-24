@@ -160,15 +160,6 @@ public sealed class AiDriver
     }
 
 
-    /// <summary>Red-flag restart: forget the lane, lift and mistake in progress.</summary>
-    public void Restart()
-    {
-        _laneOffset = _laneTarget = 0;
-        _liftTimer = _liftWindowTime = _mistakeTimer = 0;
-        _liftUsed = false;
-        _wheelLossDecided = _stopForTow = false;
-    }
-
     // Lost wheel: decided once, when it happens - stop and call the tow truck, or limp to the pits / the finish.
     private bool _wheelLossDecided;
     private bool _stopForTow;
@@ -181,7 +172,7 @@ public sealed class AiDriver
             return;
         }
 
-        if (!_wheelLossDecided && race.State != RaceState.Countdown && !race.RedFlag)
+        if (!_wheelLossDecided && race.State != RaceState.Countdown)
         {
             _wheelLossDecided = true;
             _stopForTow = race.TowPaysOff(car);
@@ -194,16 +185,24 @@ public sealed class AiDriver
     /// <summary>
     /// Under the VSC: speed that keeps the car in a single file. Alongside a car that is ahead in the race, drop back
     /// behind it (cars side by side when the VSC came out would otherwise stay that way, both held to the same limit);
-    /// in line behind a car, keep <paramref name="followRoom"/> to it. Not against a car giving a place back.
+    /// in line behind a car, keep <paramref name="followRoom"/> to it. Closing up on the queue (or on a car it may
+    /// pass), brake in time: the speeds can be very different, as only the leader is held to the limit then.
     /// </summary>
-    private static double VscSingleFileSpeed(Car car, Track track, IReadOnlyList<Car> cars, Race race, Car? ahead, double aheadGap, double followRoom)
+    private static double VscSingleFileSpeed(Car car, Track track, IReadOnlyList<Car> cars, Race race, Car? ahead, double aheadGap, double followRoom, double decel)
     {
         var speed = double.PositiveInfinity;
         foreach (var other in cars)
         {
-            if (other == car || other.InPitLane || other.Finished || other.Stranded || race.VscMayPass(car, other)) continue;
+            if (other == car || other.InPitLane || other.Stranded || other.GhostTimer > 0 || car.GhostTimer > 0) continue;
             var ds = track.SignedDelta(other.TrackS, car.TrackS);
-            if (Math.Abs(ds) > 8 || Math.Abs(other.Lateral - car.Lateral) < 2.8 || other.Progress <= car.Progress) continue;
+            if (ds < -8 || ds > (race.VscOrdering ? Physics.VscQueueLook : 40)) continue;
+            var mayPass = race.VscMayPass(car, other);
+            var inLine = Math.Abs(other.Lateral - car.Lateral) < 2.8;
+            // A (nearly) stopped car off our line is driven past: queueing up behind it would block the track.
+            var queueing = !mayPass && !other.OffTrack && other.Speed > 12 && (!race.VscWavedBy(other) || race.VscWavedBy(car)); // a waved-by car is only passing through
+            if (ds > 8 && (inLine || queueing))
+                speed = Math.Min(speed, Math.Sqrt(other.Speed * other.Speed + 1.4 * decel * Math.Max(0, ds - (mayPass ? 25 : followRoom))) + (mayPass ? 5 : 0));
+            if (ds > 8 || mayPass || inLine || other.Finished || other.Progress <= car.Progress) continue;
             speed = Math.Min(speed, other.Speed - 4); // alongside, and it is ahead: slot in behind it
         }
 
@@ -242,10 +241,10 @@ public sealed class AiDriver
 
         var lineOffsetHere = track.LineOffsetAt(car.TrackS);
         var maxLane = track.HalfWidth - 2.2;
-        // Under the VSC: single file on the racing line, no fighting - except to take back a place given back.
+        // Under the VSC: single file on the racing line, no fighting - except, once the danger is gone, to get back into the marked order.
         var mayPass = ahead != null && (!vscOn || race.VscMayPass(car, ahead));
         if (vscOn && !mayPass) _laneTarget = 0;
-        if (ahead != null && mayPass && !race.RedFlag && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
+        if (ahead != null && mayPass && aheadGap < overtakeGap && Math.Abs(ahead.Lateral - (lineOffsetHere + _laneOffset)) < 3.2)
         {
             // Pick the side with more room relative to the car ahead.
             var left = ahead.Lateral - 3.8;
@@ -264,10 +263,10 @@ public sealed class AiDriver
 
         // Grudges: go after the car that hit us (look for a way past earlier, follow closer, brake a little later)...
         var chase = ahead != null && mayPass && aheadGap < 40 ? car.GrudgeAgainst(ahead) : 0;
-        if (chase < Physics.GrudgeRival || race.RedFlag || car.Finished) chase = 0;
+        if (chase < Physics.GrudgeRival || car.Finished) chase = 0;
         followRoom -= 2.5 * chase;
         // ...and on a straight, move across in front of it when it comes from behind.
-        if (!vscOn && !race.RedFlag && !car.Finished && !car.PitRequested && !car.HasLostWheel && (ahead == null || aheadGap > overtakeGap) && race.OnStraight(car))
+        if (!vscOn && !car.Finished && !car.PitRequested && !car.HasLostWheel && (ahead == null || aheadGap > overtakeGap) && race.OnStraight(car))
         {
             foreach (var other in cars)
             {
@@ -294,6 +293,24 @@ public sealed class AiDriver
         {
             var side = giveBackTo.Lateral >= car.Lateral ? -1 : 1;
             _laneTarget = side * maxLane - lineOffsetHere;
+        }
+
+        // VSC wave-by: the queue keeps to the right while lapped cars go past it on the left.
+        var passingQueue = false;
+        var beingPassed = false;
+        if (race.VscOrdering && giveBackTo == null)
+        {
+            var side = 0;
+            foreach (var other in cars)
+            {
+                if (other == car || other.InPitLane || other.Finished) continue;
+                var ds = track.SignedDelta(other.TrackS, car.TrackS);
+                if (race.VscWavingPast(car, other) && ds is > -8 and < 70) side = -1;
+                else if (side == 0 && race.VscWavingPast(other, car) && ds is > -90 and < 8) side = 1;
+            }
+            passingQueue = side < 0;
+            beingPassed = side > 0;
+            if (side != 0) _laneTarget = side * Math.Min(maxLane, 3.8) - lineOffsetHere;
         }
 
         // Stranded car ahead (double yellow): move to the side of the track with room to get past it.
@@ -387,8 +404,8 @@ public sealed class AiDriver
         car.Steer = MathUtil.Clamp(steer, -1, 1);
 
         // --- Speed planning ---
-        var vsc = race.VscActive;
-        var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise) * (1 + 0.02 * chase)) * (vsc ? Physics.VscCornerFactor : 1);
+        var vsc = race.VscLimited(car);
+        var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise) * (1 + 0.02 * chase)) * (vsc || beingPassed ? Physics.VscCornerFactor : passingQueue ? Physics.VscPassCornerFactor : 1);
         var decel = Physics.BrakeDecel * Math.Clamp(car.Grip, 0.55, 1.1) * Math.Min(0.98, BrakeSkill * (1 + 0.7 * _noise) * (1 + 0.05 * chase)) * 0.85 * car.WheelBrakeFactor;
         var liftDist = v * Physics.AiLiftWindow;
         var brakeDist = v * v / (2 * decel) + 20 + liftDist;
@@ -415,7 +432,8 @@ public sealed class AiDriver
         if (car.EngineStopped && car.Speed < 15) targetSpeed = 0; // out of fuel: come to a stop and call the tow truck
         if (_stopForTow) targetSpeed = 0;
         if (turningAround) targetSpeed = Math.Min(targetSpeed, 12);
-        targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car / red flag
+        targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car
+        if (beingPassed) targetSpeed = Math.Min(targetSpeed, Physics.VscSpeed); // ease off, so that the waved-by car gets past
 
         // Double yellow: slow enough to get past the stranded car safely (and to stop if the way is blocked).
         if (stuck != null)
@@ -429,7 +447,7 @@ public sealed class AiDriver
             targetSpeed = Math.Min(targetSpeed, Math.Sqrt(ahead.Speed * ahead.Speed + 2 * decel * room) - 0.3);
         }
 
-        if (vscOn) targetSpeed = Math.Min(targetSpeed, VscSingleFileSpeed(car, track, cars, race, ahead, aheadGap, followRoom));
+        if (vscOn) targetSpeed = Math.Min(targetSpeed, VscSingleFileSpeed(car, track, cars, race, ahead, aheadGap, followRoom, decel));
 
         if (pitBlocked) targetSpeed = Math.Min(targetSpeed, car.Speed - 1.5);
         if (giveBackTo != null) targetSpeed = Math.Min(targetSpeed, Physics.VscGiveBackSpeed);

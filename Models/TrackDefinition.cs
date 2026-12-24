@@ -56,6 +56,15 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// </summary>
     public double PitEntryBefore { get; init; }
 
+    /// <summary>
+    /// Typical fuel burn here relative to the nominal rate (<see cref="Physics.FullTankRange"/>), measured with Hard computer
+    /// drivers. For the fuel estimate until the player has done a clean lap.
+    /// </summary>
+    public double FuelBurn { get; init; } = 0.8;
+
+    /// <summary>Typical race speed (m/s, winner's average, Hard): how far a timed race goes, for the fuel estimate in the menu.</summary>
+    public double RaceSpeed { get; init; } = 48;
+
     private Track? _built;
     public Track Build() => _built ??= new Track(this);
 
@@ -98,22 +107,21 @@ public static class TrackLibrary
             Name = "Brazil",
             Description = "Traced from the real anticlockwise classic (scaled down): the plunging left-right S after the start, the curving long left onto the back straight, the lake descent, the twisty infield with the tight hairpin, then the flat-out uphill curve back to the line.",
             ControlPoints = P(
-                (0, 0), (85, 331), (93, 352), (104, 370), (114, 379), (124, 383), (134, 382), (166, 352), (173, 345),
-                (183, 342), (194, 343), (213, 354), (233, 364), (243, 368), (265, 370), (289, 368), (302, 365), (323, 355),
-                (341, 342), (356, 324), (370, 299), (388, 242), (404, 184), (415, 145), (424, 107), (428, 85), (444, 27),
-                (459, -31), (475, -89), (490, -141), (493, -161), (491, -175), (485, -183), (477, -190), (455, -196), (402, -205),
-                (379, -205), (355, -198), (336, -186), (319, -171), (283, -123), (248, -74), (213, -26), (177, 23), (162, 39),
-                (141, 48), (119, 49), (97, 44), (76, 35), (63, 25), (57, 15), (49, -15), (41, -63), (39, -85),
-                (41, -96), (48, -103), (57, -108), (68, -107), (90, -93), (101, -87), (112, -84), (124, -86), (133, -91),
-                (141, -98), (145, -108), (146, -118), (144, -128), (106, -170), (91, -187), (79, -206), (71, -233), (67, -254),
-                (67, -264), (71, -273), (80, -279), (90, -280), (107, -266), (145, -225), (163, -211), (184, -203), (206, -201),
-                (228, -206), (247, -217), (263, -233), (295, -284), (321, -324), (332, -344), (334, -354), (331, -364), (313, -376),
-                (259, -396), (248, -400), (216, -397), (183, -391), (170, -387), (161, -381), (156, -361), (151, -352), (129, -347),
-                (112, -349), (84, -342), (75, -337), (59, -321), (48, -302), (40, -281), (26, -222), (12, -164), (-2, -109),
-                (-5, -86), (-7, -64), (-6, -41)),
+                (0, 0), (85, 331), (93, 353), (104, 370), (114, 379), (123, 383), (134, 382), (167, 352), (174, 345),
+                (184, 342), (195, 344), (214, 356), (234, 365), (256, 370), (280, 370), (302, 366), (322, 356), (341, 343),
+                (356, 325), (370, 300), (388, 243), (404, 185), (415, 146), (424, 108), (428, 86), (444, 28), (459, -30),
+                (475, -88), (490, -140), (494, -161), (491, -174), (485, -183), (477, -189), (455, -195), (402, -204), (379, -204),
+                (355, -197), (336, -186), (320, -170), (283, -122), (248, -74), (213, -25), (177, 23), (162, 40), (141, 48),
+                (119, 49), (97, 45), (76, 36), (63, 25), (57, 15), (49, -15), (41, -62), (40, -85), (41, -95),
+                (48, -103), (57, -107), (68, -106), (91, -92), (100, -86), (113, -83), (124, -85), (134, -90), (141, -98),
+                (145, -107), (147, -118), (144, -128), (106, -170), (91, -186), (79, -205), (71, -233), (67, -253), (67, -264),
+                (71, -273), (80, -279), (90, -279), (108, -265), (145, -224), (163, -211), (184, -203), (206, -201), (228, -205),
+                (248, -216), (284, -264), (315, -315), (330, -340), (334, -349), (333, -360), (327, -368), (307, -378), (259, -396),
+                (247, -399), (218, -397), (182, -390), (158, -383), (106, -359), (85, -345), (68, -330), (52, -308), (43, -288),
+                (28, -230), (14, -171), (0, -113), (-5, -85), (-7, -63), (-6, -40)),
             Width = 17,
             GrassColor = Color.FromRgb(66, 130, 58), SceneryColor = Color.FromRgb(40, 92, 44),
-            Scenery = SceneryKind.Trees, PitSide = -1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.71, RaceSpeed = 44, PitSide = -1
         },
         new()
         {
@@ -132,7 +140,7 @@ public static class TrackLibrary
                 (247, -135), (216, -125), (191, -114), (137, -85), (118, -74), (74, -46), (22, -14)),
             Width = 21,
             GrassColor = Color.FromRgb(74, 140, 64), SceneryColor = Color.FromRgb(44, 100, 50),
-            Scenery = SceneryKind.Trees, PitSide = -1, OuterWall = true, WallMargin = 0
+            Scenery = SceneryKind.Trees, FuelBurn = 0.81, RaceSpeed = 69, PitSide = -1, OuterWall = true, WallMargin = 0
         },
         new()
         {
@@ -151,7 +159,7 @@ public static class TrackLibrary
                 (-48, -53), (-27, -42), (-4, -39), (7, -39), (16, -34), (20, -24), (16, -14)),
             Width = 15,
             GrassColor = Color.FromRgb(96, 112, 96), SceneryColor = Color.FromRgb(150, 140, 130),
-            Scenery = SceneryKind.Buildings, PitSide = 1
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.73, RaceSpeed = 43, PitSide = 1
         },
         new()
         {
@@ -173,7 +181,7 @@ public static class TrackLibrary
                 (-146, -59), (-109, -70), (-71, -76), (-49, -77), (-27, -74), (-17, -69), (-7, -58), (-1, -28)),
             Width = 17,
             GrassColor = Color.FromRgb(60, 128, 52), SceneryColor = Color.FromRgb(32, 88, 38),
-            Scenery = SceneryKind.Trees, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.74, RaceSpeed = 48, PitSide = 1
         },
         new()
         {
@@ -193,7 +201,7 @@ public static class TrackLibrary
                 (-111, 7), (-84, -5), (-62, -12), (-40, -12), (-16, -7)),
             Width = 17,
             GrassColor = Color.FromRgb(72, 126, 56), SceneryColor = Color.FromRgb(50, 96, 42),
-            Scenery = SceneryKind.Trees, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.74, RaceSpeed = 50, PitSide = 1
         },
         new()
         {
@@ -214,7 +222,7 @@ public static class TrackLibrary
                 (42, 78), (36, 57), (23, 40), (11, 21)),
             Width = 14,
             GrassColor = Color.FromRgb(104, 108, 112), SceneryColor = Color.FromRgb(170, 160, 150),
-            Scenery = SceneryKind.Buildings, PitSide = 1, WallMargin = 2.5
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.69, RaceSpeed = 40, PitSide = 1, WallMargin = 2.5
         },
         new()
         {
@@ -235,7 +243,7 @@ public static class TrackLibrary
                 (0, 162), (-1, 102), (-1, 42)),
             Width = 18,
             GrassColor = Color.FromRgb(70, 136, 60), SceneryColor = Color.FromRgb(36, 96, 40),
-            Scenery = SceneryKind.Trees, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.77, RaceSpeed = 51, PitSide = 1
         },
         new()
         {
@@ -260,7 +268,7 @@ public static class TrackLibrary
                 (-7, 108), (21, 69), (28, 63), (30, 53), (26, 44), (15, 25)),
             Width = 17,
             GrassColor = Color.FromRgb(52, 116, 50), SceneryColor = Color.FromRgb(26, 72, 32),
-            Scenery = SceneryKind.Trees, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.73, RaceSpeed = 48, PitSide = 1
         },
         new()
         {
@@ -284,7 +292,7 @@ public static class TrackLibrary
                 (65, 123), (55, 124), (45, 120), (29, 105), (15, 87), (3, 68), (-5, 45), (-9, 23), (-8, 13)),
             Width = 18,
             GrassColor = Color.FromRgb(78, 134, 66), SceneryColor = Color.FromRgb(120, 124, 118),
-            Scenery = SceneryKind.Rocks, PitSide = 1
+            Scenery = SceneryKind.Rocks, FuelBurn = 0.71, RaceSpeed = 46, PitSide = 1
         },
         new()
         {
@@ -302,7 +310,7 @@ public static class TrackLibrary
                 (0, -14)),
             Width = 20,
             GrassColor = Color.FromRgb(68, 132, 60), SceneryColor = Color.FromRgb(120, 120, 128),
-            Scenery = SceneryKind.Buildings, PitSide = -1
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.79, RaceSpeed = 66, PitSide = -1
         },
         new()
         {
@@ -328,7 +336,7 @@ public static class TrackLibrary
                 (-47, -40), (-28, -27)),
             HasBridge = true,
             GrassColor = Color.FromRgb(62, 128, 56), SceneryColor = Color.FromRgb(40, 95, 45),
-            Scenery = SceneryKind.Trees, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.70, RaceSpeed = 46, PitSide = 1
         },
         new()
         {
@@ -350,7 +358,7 @@ public static class TrackLibrary
                 (23, -87), (27, -65), (24, -43), (15, -23)),
             Width = 17,
             GrassColor = Color.FromRgb(170, 160, 90), SceneryColor = Color.FromRgb(120, 110, 60),
-            Scenery = SceneryKind.Rocks, PitSide = 1
+            Scenery = SceneryKind.Rocks, FuelBurn = 0.69, RaceSpeed = 42, PitSide = 1
         },
         new()
         {
@@ -369,7 +377,7 @@ public static class TrackLibrary
                 (13, -28), (5, -22), (-1, -13)),
             Width = 15,
             GrassColor = Color.FromRgb(70, 128, 62), SceneryColor = Color.FromRgb(38, 90, 44),
-            Scenery = SceneryKind.Trees, PitSide = -1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.72, RaceSpeed = 44, PitSide = -1
         },
         new()
         {
@@ -389,7 +397,7 @@ public static class TrackLibrary
                 (33, -12)),
             Width = 17,
             GrassColor = Color.FromRgb(64, 134, 60), SceneryColor = Color.FromRgb(36, 92, 42),
-            Scenery = SceneryKind.Trees, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.74, RaceSpeed = 48, PitSide = 1
         },
         new()
         {
@@ -408,7 +416,7 @@ public static class TrackLibrary
                 (-78, 96), (-88, 94), (-96, 88), (-98, 78), (-92, 57), (-81, 37), (-66, 20), (-48, 7), (-27, 0)),
             Width = 17,
             GrassColor = Color.FromRgb(96, 124, 70), SceneryColor = Color.FromRgb(150, 140, 125),
-            Scenery = SceneryKind.Buildings, PitSide = 1
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.72, RaceSpeed = 43, PitSide = 1
         },
         new()
         {
@@ -430,7 +438,7 @@ public static class TrackLibrary
                 (-82, -146), (-66, -88), (-45, -50), (-32, -32), (-15, -14)),
             Width = 17,
             GrassColor = Color.FromRgb(196, 176, 128), SceneryColor = Color.FromRgb(150, 132, 96),
-            Scenery = SceneryKind.Buildings, PitSide = 1
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.71, RaceSpeed = 44, PitSide = 1
         },
         new()
         {
@@ -445,7 +453,7 @@ public static class TrackLibrary
                 (-300, 300), (250, -250)),                         // diagonal through the junction
             HasLevelCrossing = true,
             GrassColor = Color.FromRgb(120, 105, 75), SceneryColor = Color.FromRgb(90, 90, 95),
-            Scenery = SceneryKind.Buildings, PitSide = -1, WallMargin = 2.5,
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.79, RaceSpeed = 57, PitSide = -1, WallMargin = 2.5,
             PitEntryBefore = 310 // on the diagonal after the junction, before the last corner
         },
     };

@@ -10,19 +10,19 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 
 ## F1-style rules in the game
 
-- **Sessions:** free practice, qualifying (a timed session that sets the grid), and the race.
+- **Sessions:** free practice, qualifying (a timed session that sets the grid; ESC, then E skips to the end and keeps your best lap), and the race.
 - **Start lights:** five red lights come on, then go out.
 - **Tyres:** Soft (more grip, wears fast) and Hard (less grip, lasts longer). Worn tyres lose grip.
-- **Pit stops:** change tyres, add fuel and repair damage. The pit lane has a speed limiter.
+- **Pit stops:** change tyres, add fuel and repair damage. Set the tyres and fuel while driving; once they are done, accelerate to skip the rest of the repairs. The pit lane has a speed limiter.
 - **DRS:** in the DRS zone you can open the rear wing for extra top speed, if you were close enough to the car ahead at the detection line. Braking closes it.
 - **KERS / energy:** harvest energy under braking and deploy it for a power boost, in several modes.
 - **Slipstream:** following closely gives you a tow on the straights.
-- **Blue flags:** backmarkers let the leaders through.
+- **Blue flags:** backmarkers let the leaders through (not under the Virtual Safety Car).
 - **Damage:** contact with cars and walls costs top speed and acceleration until it is repaired in the pits.
 - **Ghost car:** race a see-through copy of your fastest recorded lap, with the live gap to it.
 - **Rivalries:** drivers remember who hit them, and attack and defend harder against that car.
-- **Team radio:** your engineer calls out gaps, tyres, fuel, the pit window and angry rivals.
-- **Virtual Safety Car:** when a car is stranded against a wall, the VSC slows the whole field until the marshals clear it.
+- **Team radio:** your engineer talks to you about the best moment to refuel, gaps, cars nearby, fuel use, tyres and angry rivals. Choose how much: only necessary, normal or everything. The voice is made offline with Flite or eSpeak NG when one of them is installed (on Debian / Ubuntu: `libflite1` or `libespeak-ng1`); otherwise the radio is text only.
+- **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order, and the green flag follows. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The menu sets how easily it comes out: normal, less or none.
 
 ## Tracks
 
@@ -41,12 +41,14 @@ Map data © OpenStreetMap contributors, under the ODbL.
 | C | Toggle automatic KERS charging |
 | A / Z | Shift up / down (manual gearbox) |
 | P | Request a pit stop |
-| T | Choose the next tyre compound |
+| T | Tyres for the next stop: hard, soft or none |
+| < / > | Less / more fuel at the next stop (automatic until you change it) |
 | H | Corner hints on / off |
 | V | Ghost of your fastest recorded lap on / off |
-| B | Team radio on / off |
-| + / - | Zoom |
-| M | Sound on / off |
+| B | Team radio: only necessary, normal, everything, off |
+| + / - | The engineer talks more / less |
+| Page Up / Page Down | Zoom |
+| M | Car sounds on / off |
 | F1 | Keyboard guide |
 | Esc | Pause (Q quits, R restarts) |
 

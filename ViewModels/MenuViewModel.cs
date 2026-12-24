@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using ApexRush.Models;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -20,6 +21,15 @@ public partial class MenuViewModel : ViewModelBase
         {
             if (track == SelectedTrack.Name) OnPropertyChanged(nameof(RecordInfo));
         };
+        FuelLog.Changed += track =>
+        {
+            if (track == SelectedTrack.Name) OnPropertyChanged(nameof(FuelHint));
+        };
+        RadioSettings.Changed += () => // + / - or B while driving
+        {
+            foreach (var name in new[] { nameof(IsRadioOff), nameof(IsRadioNecessary), nameof(IsRadioNormal), nameof(IsRadioEverything), nameof(RadioVoice) })
+                OnPropertyChanged(name);
+        };
         Audio.CarAudio.MutedChanged += () => OnPropertyChanged(nameof(CarSound)); // M while driving
     }
 
@@ -29,6 +39,27 @@ public partial class MenuViewModel : ViewModelBase
         get => !Audio.CarAudio.Muted;
         set => Audio.CarAudio.Muted = !value;
     }
+
+    // Team radio: how much the engineer talks, and whether the messages are spoken. Remembered between runs.
+    public bool IsRadioOff { get => RadioSettings.Level == RadioLevel.Off; set => SetRadio(RadioLevel.Off, value); }
+    public bool IsRadioNecessary { get => RadioSettings.Level == RadioLevel.Necessary; set => SetRadio(RadioLevel.Necessary, value); }
+    public bool IsRadioNormal { get => RadioSettings.Level == RadioLevel.Normal; set => SetRadio(RadioLevel.Normal, value); }
+    public bool IsRadioEverything { get => RadioSettings.Level == RadioLevel.Everything; set => SetRadio(RadioLevel.Everything, value); }
+
+    private static void SetRadio(RadioLevel level, bool selected)
+    {
+        if (selected) RadioSettings.Level = level;
+    }
+
+    public bool RadioVoice
+    {
+        get => RadioSettings.Voice;
+        set => RadioSettings.Voice = value;
+    }
+
+    public string RadioHint => Audio.RadioVoice.Available
+        ? "+ and - change how much the engineer talks while driving."
+        : "+ and - change how much the engineer talks while driving. No voice found on this computer (Flite or eSpeak NG): the radio is text only.";
 
     public IReadOnlyList<TrackDefinition> Tracks => TrackLibrary.All;
 
@@ -92,6 +123,15 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint))]
     private decimal? _minutes = 5;
 
+    // Virtual safety car: how easily it comes out
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscNormal = true;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscLess;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscNone;
+
+    public string VscHint => IsVscNone ? "Never comes out. Drive past stopped cars with care."
+        : IsVscLess ? $"Only when a car is stopped on track for {Physics.VscLessStopTime:0} s, or {Physics.VscLessSpinningCars} cars spin at once."
+        : $"When a car is stopped on track for {Physics.VscStopTime:0.#} s, or {Physics.VscSpinningCars} cars spin at once.";
+
     [ObservableProperty] private bool _isAutomatic = true;
     [ObservableProperty] private bool _isManual;
 
@@ -123,10 +163,13 @@ public partial class MenuViewModel : ViewModelBase
         get
         {
             var t = SelectedTrack.Build();
-            var distance = IsLapsMode ? (double)(Laps ?? 1) * t.Length : (double)(Minutes ?? 1) * 60 * 48 + t.Length;
-            var need = distance / Physics.FullTankRange * 0.85 * 100;
+            var distance = IsLapsMode ? (double)(Laps ?? 1) * t.Length : (double)(Minutes ?? 1) * 60 * SelectedTrack.RaceSpeed + t.Length;
+            // From the player's own clean laps here when there are any, like the estimate during the race.
+            var laps = FuelLog.Get(SelectedTrack.Name, t.Length);
+            var need = Race.FuelForDistance(t, distance, laps.Count > 0 ? laps.Average() : null) * 100;
+            var source = laps.Count == 0 ? "typical for this track" : laps.Count == 1 ? "from your last clean lap" : $"from your last {laps.Count} clean laps";
             var verdict = need <= StartFuel ? "enough to go non-stop" : need > 100 ? "a pit stop will be needed" : "not enough - pit or add fuel";
-            return $"Estimated fuel for the race: ~{need:0}%  ({verdict}). Less fuel = lighter car.";
+            return $"Estimated fuel for the race: ~{need:0}%, {source}  ({verdict}). Less fuel = lighter car.";
         }
     }
 
@@ -154,6 +197,7 @@ public partial class MenuViewModel : ViewModelBase
             StartCompound = IsHardTyre ? TyreCompound.Hard : TyreCompound.Soft,
             StartFuel = StartFuel / 100.0,
             ManualGearbox = IsManual,
+            Vsc = IsVscNone ? VscSensitivity.None : IsVscLess ? VscSensitivity.Less : VscSensitivity.Normal,
             BrakingGuide = BrakingGuide
         });
     }

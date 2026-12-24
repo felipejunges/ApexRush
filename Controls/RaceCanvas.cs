@@ -27,7 +27,6 @@ public sealed class RaceCanvas : Control
     private bool _showCornerHints = true;
     private bool _debug;
     private bool _showGhost;
-    private bool _showRadio = true;
     private Audio.CarAudio? _audio;
     private bool _showGuide;
     private bool _pausedBeforeGuide;
@@ -145,19 +144,10 @@ public sealed class RaceCanvas : Control
             return;
         }
 
-        // Pit stop plan window: arrows choose, ENTER confirms. ESC / F1 still pause / show the guide.
-        if (_race.PitDialog != null && !_race.Paused && e.Key is not (Key.Escape or Key.F1 or Key.F3))
+        // Skipping the rest of qualifying: only a few seconds, nothing to control.
+        if (_race.Skipping)
         {
-            switch (e.Key)
-            {
-                case Key.Up or Key.W: _race.PitDialogMove(-1); break;
-                case Key.Down or Key.S: _race.PitDialogMove(1); break;
-                case Key.Left or Key.A: _race.PitDialogChange(-1); break;
-                case Key.Right or Key.D: _race.PitDialogChange(1); break;
-                case Key.F: _race.PitDialogFuelNeeded(); break;
-                case Key.Enter or Key.Space or Key.P when !repeat: _race.PitDialogConfirm(); break;
-            }
-
+            if (e.Key == Key.Q && !repeat) ExitRequested?.Invoke();
             return;
         }
 
@@ -185,6 +175,9 @@ public sealed class RaceCanvas : Control
             case Key.Q when _race.Paused:
                 ExitRequested?.Invoke();
                 break;
+            case Key.E when _race.Paused && _race.CanSkip:
+                _race.SkipToEnd();
+                break;
             case Key.R when _race.Paused || _race.State == RaceState.Finished:
                 RestartRequested?.Invoke();
                 break;
@@ -196,7 +189,13 @@ public sealed class RaceCanvas : Control
                 _race.TogglePitRequest();
                 break;
             case Key.T:
-                _race.ToggleNextCompound();
+                _race.ToggleNextTyres();
+                break;
+            case Key.OemComma: // the < and > keys, with or without Shift
+                _race.ChangeNextFuel(-1);
+                break;
+            case Key.OemPeriod:
+                _race.ChangeNextFuel(1);
                 break;
             case Key.G when !repeat:
                 _race.RequestPlayerTow();
@@ -210,15 +209,14 @@ public sealed class RaceCanvas : Control
                     Color.FromRgb(160, 220, 255), 2);
                 break;
             case Key.B when !repeat:
-                _showRadio = !_showRadio;
-                _race.Message(_showRadio ? "Team radio on (B)" : "Team radio off (B)", Color.FromRgb(200, 200, 200), 1.5);
+                SetRadio(((int)RadioSettings.Level + 1) % 4);
                 break;
             case Key.F3:
                 _debug = !_debug;
                 break;
             case Key.M when !repeat:
                 Audio.CarAudio.Muted = !Audio.CarAudio.Muted;
-                _race.Message(Audio.CarAudio.Muted ? "Sound off (M)" : "Sound on (M)", Avalonia.Media.Color.FromRgb(200, 200, 200), 1.5);
+                _race.Message(Audio.CarAudio.Muted ? "Car sounds off (M)" : "Car sounds on (M)", Avalonia.Media.Color.FromRgb(200, 200, 200), 1.5);
                 break;
             case Key.F1 when !repeat:
                 // Keyboard guide; pauses the session while it is open.
@@ -226,13 +224,26 @@ public sealed class RaceCanvas : Control
                 _pausedBeforeGuide = _race.Paused;
                 if (_race.State != RaceState.Finished) _race.Paused = true;
                 break;
-            case Key.OemPlus or Key.Add:
+            case Key.OemPlus or Key.Add when !repeat:
+                SetRadio((int)RadioSettings.Level + 1);
+                break;
+            case Key.OemMinus or Key.Subtract when !repeat:
+                SetRadio((int)RadioSettings.Level - 1);
+                break;
+            case Key.PageUp:
                 _userZoom = Math.Min(2.0, _userZoom * 1.15);
                 break;
-            case Key.OemMinus or Key.Subtract:
+            case Key.PageDown:
                 _userZoom = Math.Max(0.3, _userZoom / 1.15);
                 break;
         }
+    }
+
+    /// <summary>How much the engineer talks: off, only necessary, normal, everything.</summary>
+    private void SetRadio(int level)
+    {
+        RadioSettings.Level = (RadioLevel)Math.Clamp(level, (int)RadioLevel.Off, (int)RadioLevel.Everything);
+        _race?.Message($"Team radio: {RadioSettings.Name(RadioSettings.Level)} (+ / -)", Color.FromRgb(200, 200, 200), 1.5);
     }
 
     protected override void OnKeyUp(KeyEventArgs e)
@@ -657,7 +668,7 @@ public sealed class RaceCanvas : Control
     private void DrawRadio(DrawingContext ctx)
     {
         var radio = _race!.Radio;
-        if (!_showRadio || !radio.IsTalking) return;
+        if (!radio.IsTalking) return;
         var lines = new List<string> { "" };
         foreach (var word in radio.Text.Split(' '))
         {
@@ -831,9 +842,9 @@ public sealed class RaceCanvas : Control
             Text(ctx, "F1 or ESC - back to the game (paused while this is open)", w - 44, 42, 13, Hud.Grey, false, TextAlign.Right);
             KeyboardGuide.Draw(ctx, new Rect(44, 84, w - 88, h - 128), race.Settings.ManualGearbox);
         }
+        else if (race.Skipping) DrawSkipping(ctx, w, h);
         else if (race.Paused) DrawPause(ctx, w, h);
-        else if (race.PitDialog != null) DrawPitDialog(ctx, w, h, race.PitDialog);
-        else if (race.State == RaceState.Finished && race.Time - race.PlayerFinishedAt > 2.5)
+        else if (race.State == RaceState.Finished && race.Time - race.PlayerFinishedAt >= Race.ResultsDelay)
         {
             if (race.Settings.Session == SessionType.Qualifying) DrawQualifyingResults(ctx, w, h);
             else DrawResults(ctx, w, h);
@@ -919,8 +930,8 @@ public sealed class RaceCanvas : Control
     {
         var race = _race!;
         var p = race.Player;
-        var top = h - 288;
-        ctx.FillRectangle(Hud.Panel, new Rect(12, top, 290, 276), 8);
+        var top = h - 332;
+        ctx.FillRectangle(Hud.Panel, new Rect(12, top, 290, 320), 8);
 
         var speedBrush = !_showCornerHints ? Hud.White : race.PlayerAdvice.Level switch
         {
@@ -976,11 +987,8 @@ public sealed class RaceCanvas : Control
         // Fuel
         y += 26;
         Text(ctx, "FUEL", 24, y, 12, Hud.Grey, true);
-        // Laps left: from the average of the last clean laps (white), or the nominal estimate until one is measured (grey).
-        var perLap = Race.FuelPerLap(p);
-        var lapsOfFuel = perLap is { } fpl ? p.Fuel / fpl : p.Fuel * Physics.FullTankRange / race.Track.Length / 0.8;
         DrawBar(ctx, 80, y + 3, 100, p.Fuel, p.Fuel < 0.15 ? Hud.Red : Hud.Yellow);
-        Text(ctx, $"{p.Fuel * 100:0}% (~{lapsOfFuel:0.0} laps)", 290, y, 11, p.Fuel <= 0 ? Hud.Red : perLap != null ? Hud.White : Hud.Grey, false, TextAlign.Right);
+        Text(ctx, $"{p.Fuel * 100:0}%", 290, y, 11, p.Fuel <= 0 ? Hud.Red : Hud.White, true, TextAlign.Right);
 
         // Tyres
         y += 24;
@@ -1006,6 +1014,7 @@ public sealed class RaceCanvas : Control
         {
             PitPhase.ToBox => "PIT LANE - limiter on",
             PitPhase.Service when p.PitTimer < p.CrewDelay => $"CREW GETTING READY  {p.CrewDelay - p.PitTimer:0.0}s",
+            PitPhase.Service when p.PitCanLeave && p.PitTimer < p.RepairDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s - accelerate to skip",
             PitPhase.Service when p.PitTimer < p.RepairDoneAt && p.PitTimer >= p.TyresDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * 100:0}%",
             PitPhase.Service when p.PitTimer < p.TyresDoneAt => $"TYRES {p.TyresDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * 100:0}%",
             PitPhase.Service when p.PitReleaseRequested => "RELEASED - go!",
@@ -1023,8 +1032,25 @@ public sealed class RaceCanvas : Control
         Text(ctx, pitText, 24, y, 12, pitBrush, true);
         y += 20;
         Text(ctx, "Next tyres [T]:", 24, y, 12, Hud.Grey);
-        Text(ctx, p.NextCompound == TyreCompound.Soft ? "SOFT" : "HARD", 130, y, 12, CompoundBrush(p.NextCompound), true);
+        Text(ctx, p.KeepTyres ? "NONE" : p.NextCompound == TyreCompound.Soft ? "SOFT" : "HARD", 130, y, 12,
+            p.KeepTyres ? Hud.Orange : CompoundBrush(p.NextCompound), true);
         Text(ctx, $"stops {p.PitStops}", 290, y, 11, Hud.Grey, false, TextAlign.Right);
+
+        // Fuel for the next stop, and the laps the car can do with it. Laps come from the average of the last clean laps
+        // (white), or the track's typical burn until one is measured (grey).
+        y += 20;
+        var plan = race.PlayerFuelPlan();
+        var perLap = race.ExpectedFuelPerLap(p);
+        var lapsBrush = Race.FuelPerLap(p) != null ? Hud.White : Hud.Grey;
+        Text(ctx, "Next fuel [< >]:", 24, y, 12, Hud.Grey);
+        Text(ctx, plan.AddsFuel ? $"to {plan.Target * 100:0}%{(plan.Auto ? " auto" : "")}" : plan.Auto ? "NONE auto" : "NONE", 130, y, 12,
+            plan.Enough ? Hud.Green : Hud.Yellow, true);
+        Text(ctx, $"~{plan.Target / perLap:0.0} laps", 290, y, 11, lapsBrush, false, TextAlign.Right);
+        y += 20;
+        var need = race.FuelNeededToFinish(p); // NaN in practice / qualifying
+        Text(ctx, "To finish:", 24, y, 12, Hud.Grey);
+        Text(ctx, double.IsNaN(need) ? "-" : $"need {need * 100:0}%", 130, y, 12, double.IsNaN(need) ? Hud.Grey : p.Fuel >= need ? Hud.Green : Hud.Yellow, true);
+        Text(ctx, $"now ~{p.Fuel / perLap:0.0} laps", 290, y, 11, p.Fuel <= 0 ? Hud.Red : lapsBrush, false, TextAlign.Right);
     }
 
     private void DrawMinimap(DrawingContext ctx, double w, double h)
@@ -1080,7 +1106,7 @@ public sealed class RaceCanvas : Control
         }
 
         var y = h * 0.28;
-        if (race.Player.Pit == PitPhase.Service) y = Math.Max(y, 140 + 112 + 12); // below the pit service panel
+        if (race.Player.Pit == PitPhase.Service) y = Math.Max(y, 140 + (race.Player.PitRepairTime > 0.05 ? 136 : 112) + 12); // below the pit service panel
         foreach (var m in race.Messages.Reverse().Take(4))
         {
             Text(ctx, m.Text, w / 2, y, 20, new ImmutableSolidColorBrush(m.Color), true, TextAlign.Center, Hud.TagBg);
@@ -1109,8 +1135,7 @@ public sealed class RaceCanvas : Control
         }
 
         // Virtual safety car (DRS is off meanwhile, so it takes the DRS banner's place)
-        if (race.RedFlag) DrawRedFlagBanner(ctx, w);
-        else if (race.VscActive && race.State == RaceState.Running) DrawVscBanner(ctx, w);
+        if (race.VscActive && race.State == RaceState.Running) DrawVscBanner(ctx, w);
 
         // Double yellow: a stranded car ahead
         if (race.PlayerStuckCarAhead is { } stuck && race.State == RaceState.Running)
@@ -1182,28 +1207,20 @@ public sealed class RaceCanvas : Control
         Text(ctx, "press SPACE to open", w / 2, y + 38, 13, on ? Hud.White : Hud.Cyan, true, TextAlign.Center);
     }
 
-    private static readonly IBrush RedFlagBrush = new ImmutableSolidColorBrush(Color.FromArgb(235, 220, 30, 30));
-
-    private void DrawRedFlagBanner(DrawingContext ctx, double w)
-    {
-        var race = _race!;
-        var on = (int)(race.Time * 3) % 2 == 0;
-        const double width = 420, height = 58, y = 86;
-        var rect = new Rect(w / 2 - width / 2, y, width, height);
-        ctx.FillRectangle(on ? RedFlagBrush : Hud.Panel, rect, 10);
-        Text(ctx, "RED FLAG", w / 2, y + 4, 28, on ? Hud.White : Hud.Red, true, TextAlign.Center);
-        Text(ctx, "race suspended - the field returns to the grid", w / 2, y + 38, 13, on ? Hud.White : Hud.Red, true, TextAlign.Center);
-    }
-
     private void DrawVscBanner(DrawingContext ctx, double w)
     {
         var race = _race!;
         var on = !race.VscEnding || (int)(race.Time * 4) % 2 == 0;
-        const double width = 420, height = 58, y = 86;
+        const double width = 480, height = 58, y = 86;
         var rect = new Rect(w / 2 - width / 2, y, width, height);
         ctx.FillRectangle(on ? VscBrush : Hud.Panel, rect, 10);
         Text(ctx, race.VscEnding ? "VSC ENDING" : "VIRTUAL SAFETY CAR", w / 2, y + 4, 28, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
-        Text(ctx, $"limit {Physics.VscSpeed * 3.6:0} km/h - no overtaking - KERS charging", w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
+        var limit = $"{Physics.VscSpeed * 3.6:0} km/h";
+        var rule = !race.VscOrdering ? $"limit {limit} - no overtaking"
+            : race.VscLimited(race.Player) ? $"track clear - you lead: limit {limit}"
+            : race.VscWavedBy(race.Player) ? "waved by - pass the queue and the leader to get a lap back"
+            : $"track clear - close up in order, no overtaking";
+        Text(ctx, $"{rule} - KERS charging", w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
     }
 
     private void DrawPitService(DrawingContext ctx, double w)
@@ -1234,7 +1251,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, double.IsNaN(need) ? $"{p.Fuel * 100:0}%" : $"{p.Fuel * 100:0}% / need ~{Math.Min(need, 9.99) * 100:0}%", x + width - 16, y + 36, 12,
             enough ? Hud.Green : Hud.White, true, TextAlign.Right);
 
-        // Repairs (only when the car came in damaged); the car cannot leave before they are done
+        // Repairs (only when the car came in damaged); the driver can skip the rest once the tyres and fuel are done
         var repairDone = p.PitTimer >= p.RepairDoneAt;
         if (repair)
         {
@@ -1248,10 +1265,12 @@ public sealed class RaceCanvas : Control
 
         string status;
         IBrush brush;
-        if (p.PitReleaseRequested)
-            (status, brush) = (repairDone ? "RELEASE REQUESTED - waiting for the tyres" : "RELEASE REQUESTED - waiting for the repairs", Hud.Yellow);
+        if (p.PitCanLeave && !repairDone)
+            (status, brush) = ("ACCELERATE to go now and skip the rest of the repairs", (int)(race.Time * 4) % 2 == 0 ? Hud.Orange : Hud.White);
+        else if (p.PitReleaseRequested)
+            (status, brush) = ("RELEASE REQUESTED - waiting for the tyres", Hud.Yellow);
         else if (p.PitServiceDone)
-            (status, brush) = ("READY - press P to leave the box", (int)(race.Time * 4) % 2 == 0 ? Hud.Green : Hud.White);
+            (status, brush) = ("READY - press P or accelerate to leave the box", (int)(race.Time * 4) % 2 == 0 ? Hud.Green : Hud.White);
         else if (enough)
             (status, brush) = ("ENOUGH FUEL TO FINISH - [P] stop fuelling & go", (int)(race.Time * 4) % 2 == 0 ? Hud.Green : Hud.White);
         else if (need > 1)
@@ -1259,101 +1278,8 @@ public sealed class RaceCanvas : Control
         else
             (status, brush) = ("[P] stop fuelling & go", Hud.White);
         Text(ctx, status, w / 2, y + 62, 15, brush, true, TextAlign.Center);
-        Text(ctx, $"Full tank {Physics.FullRefuelTime:0}s · tyres {Physics.TyreChangeTime:0}s · repairs up to {Physics.FullRepairTime:0}s (at the same time)", w / 2, y + 86, 11, Hud.Grey,
+        Text(ctx, $"< > change the fuel · full tank {Physics.FullRefuelTime:0}s · tyres {Physics.TyreChangeTime:0}s · repairs up to {Physics.FullRepairTime:0}s (at the same time)", w / 2, y + 86, 11, Hud.Grey,
             false, TextAlign.Center);
-    }
-
-    private static readonly IBrush PitDialogBg = new ImmutableSolidColorBrush(Color.FromRgb(16, 18, 26));
-
-    /// <summary>The pit stop plan window (race frozen while it is open).</summary>
-    private void DrawPitDialog(DrawingContext ctx, double w, double h, PitPlan plan)
-    {
-        var race = _race!;
-        var p = race.Player;
-        ctx.FillRectangle(Hud.Dim, new Rect(0, 0, w, h));
-        const double width = 600, height = 372;
-        var x = w / 2 - width / 2;
-        var y = Math.Max(10, h / 2 - height / 2);
-        ctx.FillRectangle(PitDialogBg, new Rect(x, y, width, height), 12); // solid: race messages stay behind it
-        Text(ctx, "PIT STOP PLAN", x + 24, y + 16, 24, Hud.Yellow, true);
-        Text(ctx, "race paused - tell the crew what to do", x + width - 24, y + 26, 12, Hud.Grey, false, TextAlign.Right);
-
-        var rowY = new[] { y + 66, y + 150, y + 234 };
-        ctx.FillRectangle(Hud.Highlight, new Rect(x + 10, rowY[plan.Row] - 10, width - 20, 76), 8);
-        var labelX = x + 24;
-        var valueX = x + 150;
-
-        void Chip(string text, double cx, double cy, bool selected, IBrush color)
-        {
-            var size = Text(ctx, text, cx, cy, 14, selected ? Hud.Panel : Hud.Grey, true, TextAlign.Left,
-                selected ? color : Hud.TagBg);
-            _ = size;
-        }
-
-        // Tyres
-        {
-            var ry = rowY[0];
-            Text(ctx, "TYRES", labelX, ry, 15, Hud.White, true);
-            var cx = valueX;
-            foreach (var choice in new[] { PitTyreChoice.NoChange, PitTyreChoice.Soft, PitTyreChoice.Hard })
-            {
-                var text = choice == PitTyreChoice.NoChange ? "NO CHANGE" : choice.ToString().ToUpperInvariant();
-                var color = choice switch { PitTyreChoice.Soft => Hud.Red, PitTyreChoice.Hard => Hud.White, _ => Hud.Grey };
-                Chip(text, cx, ry, plan.Tyres == choice, color);
-                cx += text.Length * 9 + 40;
-            }
-
-            Text(ctx, $"Now on {(p.Compound == TyreCompound.Soft ? "SOFT" : "HARD")}, {p.TyreWear * 100:0}% worn" +
-                      (plan.Tyres == PitTyreChoice.NoChange ? "" : $"  ·  new tyres take {Physics.TyreChangeTime:0}s"),
-                valueX, ry + 28, 12, Hud.Grey);
-        }
-
-        // Fuel
-        {
-            var ry = rowY[1];
-            var need = race.FuelNeededToFinish(p);
-            Text(ctx, "FUEL", labelX, ry, 15, Hud.White, true);
-            const double barW = 300;
-            ctx.FillRectangle(Hud.BarBg, new Rect(valueX, ry + 4, barW, 12), 3);
-            var enough = double.IsNaN(need) || plan.FuelTarget >= need;
-            ctx.FillRectangle(enough ? Hud.Green : Hud.Yellow, new Rect(valueX, ry + 4, barW * Math.Clamp(plan.FuelTarget, 0, 1), 12), 3);
-            ctx.FillRectangle(Hud.Grey, new Rect(valueX, ry + 4, barW * Math.Clamp(p.Fuel, 0, 1), 12), 3);
-            if (!double.IsNaN(need) && need <= 1)
-                ctx.FillRectangle(Hud.White, new Rect(valueX + barW * Math.Clamp(need, 0, 1) - 1, ry, 2, 20));
-            var add = Math.Max(0, plan.FuelTarget - p.Fuel);
-            Text(ctx, add < 1e-6 ? $"{p.Fuel * 100:0}% - no fuel" : $"to {plan.FuelTarget * 100:0}% (+{add * 100:0}%, {add / Physics.RefuelRate:0.0}s)",
-                valueX + barW + 12, ry + 1, 13, Hud.White, true);
-            var info = double.IsNaN(need)
-                ? $"Now {p.Fuel * 100:0}%  ·  practice / qualifying: no race distance to cover"
-                : need > 1
-                    ? $"Now {p.Fuel * 100:0}%  ·  need ~{need * 100:0}% to finish - more than a full tank: another stop will be needed"
-                    : $"Now {p.Fuel * 100:0}%  ·  need ~{need * 100:0}% to reach the finish (white mark)  ·  F = just enough";
-            Text(ctx, info, valueX, ry + 28, 12, enough ? Hud.Grey : Hud.Yellow);
-        }
-
-        // Repairs
-        {
-            var ry = rowY[2];
-            Text(ctx, "REPAIRS", labelX, ry, 15, Hud.White, true);
-            if (p.Damage > 0.005)
-            {
-                Chip("FIX", valueX, ry, plan.Repair, Hud.Green);
-                if (!p.HasLostWheel) Chip("LEAVE IT", valueX + 70, ry, !plan.Repair, Hud.Orange); // a missing wheel must be fitted
-                Text(ctx, $"Damage {p.Damage * 100:0}% (top speed -{p.Damage * Physics.DamageTopSpeedLoss * 100:0.#}%)  ·  fixing takes {p.Damage * Physics.FullRepairTime:0.0}s",
-                    valueX, ry + 28, 12, Hud.Grey);
-            }
-            else Text(ctx, "No damage - nothing to fix", valueX, ry + 2, 13, Hud.Grey);
-        }
-
-        // Summary and keys
-        var time = race.PitPlanTime(plan);
-        var by = y + height - 56;
-        Text(ctx, time <= 0 ? "Drive-through: no work, no stop"
-                : p.CrewDelay > 0 ? $"Stationary ~{time:0.0}s, incl. {p.CrewDelay:0}s because the crew wasn't warned (request stops with P)"
-                : $"Stationary ~{time:0.0}s (tyres, fuel and repairs are done at the same time)",
-            w / 2, by, 14, p.CrewDelay > 0 && time > 0 ? Hud.Orange : Hud.Yellow, true, TextAlign.Center);
-        Text(ctx, "↑↓ choose  ·  ←→ change  ·  ENTER confirm  ·  in the box, P stops fuelling and leaves once the tyres / repairs are done",
-            w / 2, by + 24, 11, Hud.Grey, false, TextAlign.Center);
     }
 
     private void DrawPause(DrawingContext ctx, double w, double h)
@@ -1361,8 +1287,24 @@ public sealed class RaceCanvas : Control
         ctx.FillRectangle(Hud.Dim, new Rect(0, 0, w, h));
         Text(ctx, "PAUSED", w / 2, h / 2 - 90, 44, Hud.White, true, TextAlign.Center);
         Text(ctx, "ESC - resume     R - restart     Q - quit to menu     F1 - controls", w / 2, h / 2 - 20, 18, Hud.Grey, false, TextAlign.Center);
+        if (_race!.CanSkip)
+            Text(ctx, "E - skip to the end of qualifying (your best lap stands)", w / 2, h / 2 + 56, 18, Hud.Yellow, true, TextAlign.Center);
         Text(ctx, (_race!.Settings.ManualGearbox ? "Arrows drive · A/Z gear up/down" : "Arrows/WASD drive") + " · SPACE DRS · SHIFT/CTRL KERS mode · C auto charge · P pit / release from box · T next tyre · H corner hints · +/- zoom", w / 2, h / 2 + 20, 14, Hud.Grey, false,
             TextAlign.Center);
+    }
+
+    private void DrawSkipping(DrawingContext ctx, double w, double h)
+    {
+        var race = _race!;
+        ctx.FillRectangle(Hud.Dim, new Rect(0, 0, w, h));
+        Text(ctx, "SKIPPING TO THE END", w / 2, h / 2 - 90, 44, Hud.White, true, TextAlign.Center);
+        var left = race.TimeRemaining;
+        Text(ctx, left > 0 ? $"The others finish qualifying: {(int)left / 60}:{(int)left % 60:00} left" : "Chequered flag: last laps",
+            w / 2, h / 2 - 20, 18, Hud.Grey, false, TextAlign.Center);
+        var bar = new Rect(w / 2 - 200, h / 2 + 20, 400, 10);
+        ctx.FillRectangle(Hud.Panel, bar, 5);
+        ctx.FillRectangle(Hud.Yellow, bar.WithWidth(400 * Math.Clamp(race.Time / race.SessionLength, 0.02, 1)), 5);
+        Text(ctx, "Q - quit to menu", w / 2, h / 2 + 50, 14, Hud.Grey, false, TextAlign.Center);
     }
 
     private void DrawQualifyingResults(DrawingContext ctx, double w, double h)

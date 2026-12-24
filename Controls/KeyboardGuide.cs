@@ -58,19 +58,24 @@ public static class KeyboardGuide
             ["LCtrl"] = new(Group.Power, "KERS -", "KERS mode down (mode 0 = only charge)"),
             ["RCtrl"] = new(Group.Power, "KERS -", "KERS mode down"),
             ["C"] = new(Group.Power, "Auto charge", "Toggle KERS auto charge: also charges whenever you are off the throttle, braking included (and slows you when coasting)", "Auto"),
-            ["P"] = new(Group.Pits, "Pit / Release", "Request a pit stop (entering the pit lane opens the pit plan: tyres, fuel, repairs). In the box: stop fuelling and release the car", "Pit"),
-            ["T"] = new(Group.Pits, "Next tyre", "Choose the tyre compound for the next stop (soft / hard)", "Tyre"),
+            ["P"] = new(Group.Pits, "Pit / Release", "Request a pit stop. Tyres and fuel are set with T and < >; damage is always repaired. In the box: stop fuelling and release the car. Accelerate to skip the rest of the repairs once the tyres and fuel are done", "Pit"),
+            ["T"] = new(Group.Pits, "Next tyre", "Tyres for the next stop: hard, soft or none (keep these)", "Tyre"),
+            ["Comma"] = new(Group.Pits, "Less fuel", "Next stop: 5% less fuel (starts on auto: just enough to finish)", "Fuel -"),
+            ["Dot"] = new(Group.Pits, "More fuel", "Next stop: 5% more fuel", "Fuel +"),
             ["G"] = new(Group.Pits, "Tow truck", "Car stopped (stuck, too damaged or out of fuel): call the tow truck. It takes the car to your pit box - slowly, 1.5x the time to drive there - and the crew services it", "Tow"),
             ["H"] = new(Group.View, "Hints", "Show / hide the corner braking hints"),
             ["V"] = new(Group.View, "Ghost", "Show / hide the ghost of your fastest recorded lap on this track, and the gap to it (on by default in practice / qualifying)"),
-            ["B"] = new(Group.View, "Team radio", "Team radio messages on / off", "Radio"),
-            ["Plus"] = new(Group.View, "Zoom in", "Zoom in (also numpad +)", "Zoom"),
-            ["Minus"] = new(Group.View, "Zoom out", "Zoom out (also numpad -)", "Zoom"),
+            ["B"] = new(Group.View, "Team radio", "How much your engineer talks: only necessary, normal, everything, off. The voice itself is switched in the menu", "Radio"),
+            ["Plus"] = new(Group.View, "More radio", "The engineer talks more: off, only necessary, normal, everything (also numpad +)", "Radio +"),
+            ["Minus"] = new(Group.View, "Less radio", "The engineer talks less (also numpad -)", "Radio -"),
+            ["PgUp"] = new(Group.View, "Zoom in", "Zoom in", "Zoom +"),
+            ["PgDn"] = new(Group.View, "Zoom out", "Zoom out", "Zoom -"),
             ["F1"] = new(Group.View, "This guide", "Show this keyboard guide (pauses the game)", "Help"),
-            ["M"] = new(Group.View, "Sound", "Sound on / off", "Mute"),
+            ["M"] = new(Group.View, "Sound", "Car sounds on / off (the radio voice has its own switch in the menu)", "Mute"),
             ["F3"] = new(Group.View, "Debug", "Debug overlay: everything affecting your speed, next to the car"),
             ["Esc"] = new(Group.View, "Pause", "Pause / resume (on the results screen: back to the menu)"),
             ["Q"] = new(Group.View, "Quit", "While paused: quit to the menu"),
+            ["E"] = new(Group.View, "Skip", "Qualifying, while paused: skip to the end. Your best lap stands, the others finish the session"),
             ["R"] = new(Group.View, "Restart", "While paused or at the end: restart the session"),
             ["Enter"] = new(Group.View, "Continue", "After qualifying: go to the race")
         };
@@ -117,9 +122,11 @@ public static class KeyboardGuide
         Row(3.3, 0, K("Caps", "Caps", 1.75), K("A", "A"), K("S", "S"), K("D", "D"), K("F", "F"), K("G", "G"), K("H", "H"), K("J", "J"), K("K", "K"),
             K("L", "L"), K("Semi", ";"), K("Quote", "'"), K("Enter", "Enter", 2.25));
         Row(4.3, 0, K("LShift", "Shift", 2.25), K("Z", "Z"), K("X", "X"), K("C", "C"), K("V", "V"), K("B", "B"), K("N", "N"), K("M", "M"),
-            K("Comma", ","), K("Dot", "."), K("Slash", "/"), K("RShift", "Shift", 2.75));
+            K("Comma", ", <"), K("Dot", ". >"), K("Slash", "/"), K("RShift", "Shift", 2.75));
         Row(5.3, 0, K("LCtrl", "Ctrl", 1.25), K("LWin", "Win", 1.25), K("LAlt", "Alt", 1.25), K("Space", "Space", 6.25), K("RAlt", "Alt", 1.25),
             K("RWin", "Win", 1.25), K("Menu", "Menu", 1.25), K("RCtrl", "Ctrl", 1.25));
+        keys.Add(new KeyCap("PgUp", "PgUp", 17.25, 1.3, 1));
+        keys.Add(new KeyCap("PgDn", "PgDn", 17.25, 2.3, 1));
         // Arrow cluster
         keys.Add(new KeyCap("Up", "↑", 16.25, 4.3, 1));
         keys.Add(new KeyCap("Left", "←", 15.25, 5.3, 1));
