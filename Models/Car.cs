@@ -472,7 +472,14 @@ public static class Physics
     /// <summary>Locked wheels under strong braking (°C/s).</summary>
     public const double TyreLockUpHeat = 8;
 
-    // A wet track works on the cars through the tyre temperature only.
+    // A wet track takes grip from every tyre, and changes the heat the tyres make.
+    /// <summary>Grip lost on a soaked track, whatever the tyre and its temperature. The same for all tyres: what sets them
+    /// apart in the wet is the temperature.</summary>
+    public const double WetGripLoss = 0.22;
+
+    /// <summary>Grip left on a track this wet (0..1).</summary>
+    public static double WetGripFactor(double wetness) => 1 - WetGripLoss * wetness;
+
     /// <summary>Share of its heat a slick (soft, hard) still makes on a soaked track: the water keeps it cold.</summary>
     public const double SlickWetHeat = 0.05;
     /// <summary>A wet tyre is made to run cool: on a dry track it makes this much more heat, and overheats.</summary>
@@ -966,7 +973,13 @@ public sealed class Car
     public readonly List<SkidMark> SkidMarks = new();
     private Vec2? _lastSkid;
 
-    public double Grip => Physics.CompoundGrip(Compound) * Physics.WearGripFactor(TyreWear) * Physics.TemperatureGripFactor(TyreTemp);
+    /// <summary>Grip of the tyres themselves: compound, wear and temperature, without the water on the track.</summary>
+    private double TyreGrip => Physics.CompoundGrip(Compound) * Physics.WearGripFactor(TyreWear) * Physics.TemperatureGripFactor(TyreTemp);
+
+    public double Grip => TyreGrip * Physics.WetGripFactor(TrackWetness);
+
+    /// <summary>How much of <see cref="Physics.BrakeDecel"/> the tyres can put on the asphalt.</summary>
+    public double BrakeGrip => Math.Clamp(TyreGrip, 0.55, 1.1) * Physics.WetGripFactor(TrackWetness);
 
     /// <summary>What shaped the car's speed in the last physics step (for the debug overlay).</summary>
     public sealed class SpeedBreakdown
@@ -1091,7 +1104,7 @@ public sealed class Car
             accel -= dbg.OverTop;
         }
 
-        dbg.BrakeGrip = Math.Clamp(Grip, 0.55, 1.1) * (OffTrack ? 0.6 : 1) * WheelBrakeFactor;
+        dbg.BrakeGrip = BrakeGrip * (OffTrack ? 0.6 : 1) * WheelBrakeFactor;
         dbg.Brake = Physics.BrakeDecel * brake * dbg.BrakeGrip;
         dbg.Rolling = 0.25 + Speed * 0.004 + (HasLostWheel ? Physics.WheelLossDrag : 0); // rolling resistance
         dbg.OffTrackDrag = OffTrack ? Speed * 0.35 : 0;

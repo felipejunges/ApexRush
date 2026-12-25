@@ -20,12 +20,12 @@ public enum TrackConditions
 
 /// <summary>
 /// Rain, and how wet it makes the asphalt. The rain starts and stops at once; the track follows progressively. The wet
-/// works on the cars through the temperature of their tyres only (<see cref="Car.TyreTemp"/>).
+/// takes grip from every tyre (<see cref="Physics.WetGripFactor"/>) and changes how warm it gets (<see cref="Car.TyreTemp"/>).
 /// </summary>
 public sealed class Weather
 {
     /// <summary>Time the rain needs to soak a dry track, and a soaked track to dry (s).</summary>
-    public const double SoakTime = 60, DryTime = 120;
+    public const double SoakTime = 60, DryTime = 480;
 
     private readonly TrackConditions _conditions;
     private readonly Random _rnd;
