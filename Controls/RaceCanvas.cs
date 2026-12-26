@@ -817,10 +817,10 @@ public sealed class RaceCanvas : Control
     {
         var rec = _race!.Ghost;
         if (rec.Ghost is not { } ghost) return;
-        ctx.FillRectangle(Hud.Panel, new Rect(12, 268, 250, 30), 8);
-        Text(ctx, $"{(rec.Source == GhostSource.Session ? "SESSION GHOST" : "GHOST")} {MathUtil.FormatTime(ghost.Time)}", 24, 275, 12, GhostBrush, true);
+        ctx.FillRectangle(Hud.Panel, new Rect(12, 180, 250, 30), 8);
+        Text(ctx, $"{(rec.Source == GhostSource.Session ? "SESSION GHOST" : "GHOST")} {MathUtil.FormatTime(ghost.Time)}", 24, 187, 12, GhostBrush, true);
         if (!rec.Running || double.IsNaN(rec.Delta)) return;
-        Text(ctx, rec.Delta.ToString("+0.00;-0.00;0.00"), 250, 272, 16, rec.Delta <= 0 ? Hud.Green : Hud.Red, true, TextAlign.Right);
+        Text(ctx, rec.Delta.ToString("+0.00;-0.00;0.00"), 250, 184, 16, rec.Delta <= 0 ? Hud.Green : Hud.Red, true, TextAlign.Right);
     }
 
     /// <summary>Team radio: the engineer's message, wrapped, on the left between the two panels.</summary>
@@ -835,7 +835,7 @@ public sealed class RaceCanvas : Control
             lines[^1] += (lines[^1].Length > 0 ? " " : "") + word;
         }
 
-        var y = _race.Ghost.Ghost != null ? 302.0 : 268.0; // under the position panel, and the ghost panel when there is one
+        var y = _race.Ghost.Ghost != null ? 214.0 : 180.0; // under the position panel, and the ghost panel when there is one
         ctx.FillRectangle(Hud.Panel, new Rect(12, y, 290, 34 + lines.Count * 18), 8);
         ctx.FillRectangle(Hud.Cyan, new Rect(12, y + 6, 4, 22 + lines.Count * 18), 2);
         Text(ctx, "TEAM RADIO", 26, y + 7, 11, Hud.Cyan, true);
@@ -935,8 +935,6 @@ public sealed class RaceCanvas : Control
     }
 
     private static IBrush CompoundBrush(TyreCompound c) => c switch { TyreCompound.Soft => Hud.Red, TyreCompound.Hard => Hud.White, TyreCompound.Intermediate => Hud.Green, _ => Hud.Blue };
-    private static IBrush WeatherColour(WeatherStage stage) =>
-        stage >= WeatherStage.LightRain ? Hud.Blue : stage == WeatherStage.Sunny ? Hud.Yellow : Hud.White;
 
     private static string CompoundLetter(TyreCompound c) => Physics.CompoundName(c)[..1];
 
@@ -946,7 +944,7 @@ public sealed class RaceCanvas : Control
         var p = race.Player;
 
         // ---- Top-left: position / laps / times
-        ctx.FillRectangle(Hud.Panel, new Rect(12, 12, 250, 252), 8);
+        ctx.FillRectangle(Hud.Panel, new Rect(12, 12, 250, 164), 8);
         var pos = race.PositionOf(p);
         Text(ctx, "POS", 24, 20, 12, Hud.Grey, true);
         Text(ctx, $"{pos}/{race.Cars.Count}", 24, 34, 34, Hud.White, true);
@@ -988,27 +986,6 @@ public sealed class RaceCanvas : Control
         var record = race.TrackRecord;
         Text(ctx, double.IsNaN(record) ? "--" : MathUtil.FormatTime(record), 90, 150, 13, Hud.Purple, true);
         Text(ctx, race.Track.Definition.Name, 250, 150, 11, Hud.Grey, false, TextAlign.Right);
-
-        // The weather, the water on the track, and where that is going
-        var weather = race.Weather;
-        Text(ctx, "Weather", 24, 194, 13, Hud.Grey);
-        Text(ctx, Weather.StageName(weather.Stage), 90, 194, 13, WeatherColour(weather.Stage), true);
-        // The pit crew's forecast
-        for (var i = 0; i < Weather.ForecastMinutes.Length; i++)
-        {
-            var minutes = Weather.ForecastMinutes[i];
-            var stage = weather.Forecast(minutes * 60);
-            Text(ctx, $"in {minutes} min", 24 + i * 78, 217, 11, Hud.Grey);
-            Text(ctx, !weather.HasForecast ? "--" : stage == WeatherStage.Thunderstorm ? "STORM" : Weather.StageName(stage), 24 + i * 78, 232, 11,
-                weather.HasForecast ? WeatherColour(stage) : Hud.Grey, true);
-        }
-
-        var wet = weather.Wetness;
-        Text(ctx, "Track", 24, 172, 13, Hud.Grey);
-        DrawBar(ctx, 90, 176, 60, wet, Hud.Blue);
-        var trackText = wet <= 0 ? "DRY" : wet >= 1 ? "WET" : $"{wet * 100:0}% wet";
-        Text(ctx, trackText + (wet < weather.TargetWetness ? " ▲" : wet > weather.TargetWetness ? " ▼" : ""), 250, 173, 12,
-            wet > 0 || weather.Raining ? Hud.Blue : Hud.White, true, TextAlign.Right);
 
         DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
@@ -1069,8 +1046,8 @@ public sealed class RaceCanvas : Control
         var width = 286.0;
         var x = w - width - 12;
         var rows = race.Standings.Count;
-        // Big fields: tighter rows, so the list ends above the minimap (200 px at the bottom right).
-        var rowH = Math.Clamp((h - 200 - 24 - 12 - 30 - 12) / Math.Max(1, rows), 15, 22);
+        // Big fields: tighter rows, so the list ends above the minimap and the weather at the bottom right.
+        var rowH = Math.Clamp((h - MinimapSize - WeatherStripHeight - 24 - 12 - 30 - 12) / Math.Max(1, rows), 15, 22);
         FillRounded(ctx, Hud.Panel, new Rect(x, 12, width, 30 + rows * rowH), 8);
         if (race.IsOpenSession)
         {
@@ -1277,14 +1254,46 @@ public sealed class RaceCanvas : Control
         Text(ctx, $"now ~{p.Fuel / perLap:0.0} laps", 290, y, 11, p.Fuel <= 0 ? Hud.Red : lapsBrush, false, TextAlign.Right);
     }
 
+    private const double MinimapSize = 200;
+    private const double WeatherStripHeight = 46;
+
+    /// <summary>
+    /// The strip under the minimap: the weather now, the pit crew's forecast, and the water on the track with where it is going.
+    /// </summary>
+    private void DrawWeather(DrawingContext ctx, double x, double y)
+    {
+        var weather = _race!.Weather;
+        const double cell = MinimapSize / 5;
+        ctx.FillRectangle(Hud.BarBg, new Rect(x + 10, y, MinimapSize - 20, 1));
+
+        void Label(int i, string label, IBrush brush) => Text(ctx, label, x + (i + 0.5) * cell, y + 29, 10, brush, true, TextAlign.Center);
+        Point IconAt(int i) => new(x + (i + 0.5) * cell - WeatherIcon.Size / 2, y + 5);
+
+        WeatherIcon.Draw(ctx, weather.Stage, IconAt(0));
+        Label(0, "NOW", Hud.White);
+        for (var i = 0; i < Weather.ForecastMinutes.Length; i++)
+        {
+            var minutes = Weather.ForecastMinutes[i];
+            if (weather.HasForecast) WeatherIcon.Draw(ctx, weather.Forecast(minutes * 60), IconAt(i + 1));
+            else Text(ctx, "--", x + (i + 1.5) * cell, y + 9, 12, Hud.Grey, true, TextAlign.Center);
+            Label(i + 1, $"{minutes} min", Hud.Grey);
+        }
+
+        var wet = weather.Wetness;
+        WeatherIcon.DrawWetness(ctx, wet, IconAt(4));
+        var trend = wet < weather.TargetWetness ? "▲" : wet > weather.TargetWetness ? "▼" : "";
+        Label(4, (wet <= 0 ? "DRY" : wet >= 1 ? "WET" : $"{wet * 100:0}%") + trend, wet > 0 || weather.Raining ? Hud.Blue : Hud.White);
+    }
+
     private void DrawMinimap(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
         var v = _visual!;
-        const double size = 200;
+        const double size = MinimapSize;
         var x = w - size - 12;
-        var y = h - size - 12;
-        FillRounded(ctx, Hud.Panel, new Rect(x, y, size, size), 8);
+        var y = h - size - WeatherStripHeight - 12;
+        FillRounded(ctx, Hud.Panel, new Rect(x, y, size, size + WeatherStripHeight), 8);
+        DrawWeather(ctx, x, y + size);
         var t = race.Track;
         var spanX = t.MaxX - t.MinX;
         var spanY = t.MaxY - t.MinY;
