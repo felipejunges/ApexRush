@@ -25,7 +25,11 @@ public sealed class RaceCanvas : Control
     private double _userZoom = 1.0;
     private readonly HashSet<Key> _keys = new();
     private bool _showCornerHints = true;
-    private bool _showTyreWork;
+    private TyreWorkView _tyreWorkView;
+
+    /// <summary>What the Y key shows of the player's tyre heat and wear, in the order it steps through.</summary>
+    private enum TyreWorkView { None, Both, Window, Bar }
+
     private bool _debug;
     private Audio.CarAudio? _audio;
     private bool _showGuide;
@@ -214,7 +218,7 @@ public sealed class RaceCanvas : Control
                 _showCornerHints = !_showCornerHints;
                 break;
             case Key.Y when !repeat:
-                _showTyreWork = !_showTyreWork;
+                _tyreWorkView = (TyreWorkView)(((int)_tyreWorkView + 1) % 4); // no message: the user wants a silent toggle
                 break;
             case Key.V when !repeat:
                 var rec = _race.Ghost;
@@ -335,6 +339,7 @@ public sealed class RaceCanvas : Control
         }
 
         DrawRain(ctx, w, h);
+        if (_tyreWorkView is TyreWorkView.Both or TyreWorkView.Bar) DrawTyreHeatBar(ctx, world);
         DrawNameTags(ctx, world, w, h);
         if (_showCornerHints) DrawCornerHintHud(ctx, world);
         if (_debug) DrawSpeedDebug(ctx, world);
@@ -989,7 +994,7 @@ public sealed class RaceCanvas : Control
 
         DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
-        if (_showTyreWork) DrawTyreWork(ctx, w, h);
+        if (_tyreWorkView is TyreWorkView.Both or TyreWorkView.Window) DrawTyreWork(ctx, w, h);
         DrawGhostDelta(ctx);
         DrawRadio(ctx);
         DrawLightsAndMessages(ctx, w, h);
@@ -1296,6 +1301,25 @@ public sealed class RaceCanvas : Control
         Text(ctx, "Total", x + 12, y + 142, 12, Hud.White, true);
         Text(ctx, work.Heat.ToString("+0.0;-0.0;0.0"), x + 150, y + 142, 12, heatBrush, true, TextAlign.Right);
         Text(ctx, $"{work.Wear * lap:0}", x + width - 12, y + 142, 12, Hud.White, true, TextAlign.Right);
+    }
+
+    private const double TyreBarFullHeat = 3; // °C/s at either end of the bar; more just shows full (user's choice: easier to control the heat)
+
+    /// <summary>
+    /// Y key, always below the player's car on the screen: the total heat of the tyre window, from the middle. Right heats
+    /// (red when the tyres are too hot already), left cools.
+    /// </summary>
+    private void DrawTyreHeatBar(DrawingContext ctx, Matrix world)
+    {
+        var p = _race!.Player;
+        const double width = 44, height = 4;
+        var car = new Point(p.Position.X, p.Position.Y).Transform(world);
+        var y = car.Y + 2.8 * _zoom + 4; // clear of the car whichever way it points
+        ctx.FillRectangle(Hud.BarBg, new Rect(car.X - width / 2, y, width, height));
+        var heat = Math.Clamp(p.TyreWork.Heat / TyreBarFullHeat, -1, 1) * width / 2;
+        var brush = heat < 0 ? Hud.Cyan : p.TyresHot ? Hud.Red : Hud.Orange;
+        ctx.FillRectangle(brush, new Rect(car.X + Math.Min(0, heat), y, Math.Abs(heat), height));
+        ctx.FillRectangle(Hud.White, new Rect(car.X - 0.5, y - 1, 1, height + 2));
     }
 
     private const double MinimapSize = 200;
