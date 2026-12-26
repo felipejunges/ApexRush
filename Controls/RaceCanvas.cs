@@ -1518,7 +1518,7 @@ public sealed class RaceCanvas : Control
             string? warn = null;
             if (p.InPitLane) { } // in the crew's hands, or serving the tow penalty
             else if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow";
-            else if (p.HasLostWheel) warn = "WHEEL LOST - box, or stop and press G for the tow!";
+            else if (p.HasLostWheel) warn = "WHEEL LOST - limp to the pits! The tow (G) takes longer";
             else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";

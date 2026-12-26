@@ -1865,19 +1865,6 @@ public sealed class Race
     public bool OnFinalLap(Car car) => !IsOpenSession && EstimateRemainingDistance(car) < Track.Length;
 
     /// <summary>
-    /// A computer driver on three wheels: is it quicker to stop and call the tow than to limp on to the pits (or
-    /// to the finish, when that comes first)?
-    /// </summary>
-    public bool TowPaysOff(Car car)
-    {
-        var drive = TimeToPitBox(car, car.TrackS, out _);
-        var limpTo = OnFinalLap(car) ? EstimateRemainingDistance(car) : Track.DistanceToPitEntry(car.TrackS);
-        var limp = limpTo / Physics.WheelLossLimpSpeed;
-        const double stopping = 4;
-        return stopping + Physics.TowDelay + Physics.TowPenaltyFactor * drive < limp;
-    }
-
-    /// <summary>
     /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded (the VSC comes out once it has been stopped <see cref="Physics.VscStopTime"/> s).
     /// Nobody puts it back on the track: its driver reverses out (<see cref="Car.Reverse"/>, <see cref="AiDriver.Recover"/>) or calls the
     /// tow (<see cref="RequestTow"/>). It is no longer stranded once it drives freely. A car out of fuel cannot go on: only the tow helps.
@@ -1993,8 +1980,21 @@ public sealed class Race
     }
 
     /// <summary>
-    /// The car is moved to its pit box at once. The penalty: it waits there <see cref="Physics.TowPenaltyFactor"/>
-    /// times the time it would have needed to drive there, then gets a normal pit stop (fuel, tyres, repairs). Its race
+    /// Seconds a towed car is held in its box: <see cref="Physics.TowPenaltyFactor"/> times the <paramref name="drive"/>
+    /// there. On three wheels at least the time a slow limp there takes, so that with the
+    /// <see cref="Physics.TowDelay"/> on top the tow is always a little slower than limping back.
+    /// </summary>
+    private double TowPenaltyFor(Car car, double drive)
+    {
+        var penalty = Math.Max(1, Physics.TowPenaltyFactor * drive);
+        if (!car.HasLostWheel) return penalty;
+        var lane = Math.Max(0, Track.PitBoxS(PitBoxOf(car)) - Track.PitEntryS);
+        return Math.Max(penalty, Track.DistanceToPitEntry(car.TrackS) / Physics.WheelLossLimpSpeed + lane / Physics.PitSpeedLimit + Physics.WheelLossTowExtra);
+    }
+
+    /// <summary>
+    /// The car is moved to its pit box at once. The penalty: it waits there for <see cref="TowPenaltyFor"/>,
+    /// then gets a normal pit stop (fuel, tyres, repairs). Its race
     /// distance moves on to the box; if that is past the line, the lap is completed only when that time has passed, and it
     /// is not timed.
     /// </summary>
@@ -2002,6 +2002,7 @@ public sealed class Race
     {
         car.PitBox = PitBoxOf(car);
         var drive = TimeToPitBox(car, car.TrackS, out var distance);
+        var penalty = TowPenaltyFor(car, drive); // before the car is moved
         car.TowedFrom = car.Progress;
         var progress = car.Progress + distance;
         car.PlaceAt(Track, Track.PitBoxS(car.PitBox), Track.PitBoxLateral, progress);
@@ -2016,12 +2017,12 @@ public sealed class Race
         car.LapValid = false;
         car.Pit = PitPhase.TowPenalty;
         car.PitTimer = 0;
-        car.TowPenaltyTime = Math.Max(1, Physics.TowPenaltyFactor * drive);
+        car.TowPenaltyTime = penalty;
         // The crew has been getting ready since the tow was called.
         car.Tows++;
         TowCount++;
         Message(car.IsPlayer
-                ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({Physics.TowPenaltyFactor:0.#}x the {drive:0.0}s drive), then the crew takes over"
+                ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({(car.HasLostWheel ? "as long as limping back" : $"{Physics.TowPenaltyFactor:0.#}x the {drive:0.0}s drive")}), then the crew takes over"
                 : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s",
             car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), 4);
     }

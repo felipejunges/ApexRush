@@ -165,26 +165,22 @@ public sealed class AiDriver
     }
 
 
-    // Lost wheel: decided once, when it happens - stop and call the tow, or limp to the pits / the finish.
+    // Lost wheel: decided once, when it happens - limp to the pits, or to the flag on the final lap. The tow is always slower (Race.TowPenaltyFor).
     private bool _wheelLossDecided;
-    private bool _stopForTow;
 
     private void DecideOnLostWheel(Car car, Race race)
     {
         if (!car.HasLostWheel || car.InPitLane || car.Finished)
         {
-            _wheelLossDecided = _stopForTow = false;
+            _wheelLossDecided = false;
             return;
         }
 
         if (!_wheelLossDecided && race.State != RaceState.Countdown)
         {
             _wheelLossDecided = true;
-            _stopForTow = race.TowPaysOff(car);
-            car.PitRequested = !_stopForTow && !race.OnFinalLap(car);
+            car.PitRequested = !race.OnFinalLap(car);
         }
-
-        if (_stopForTow && car.Velocity.Length < Physics.TowRequestSpeed) race.RequestTow(car);
     }
 
     /// <summary>
@@ -270,12 +266,6 @@ public sealed class AiDriver
             Drive(car, track, cars, dt, race);
             _noProgress = car.Speed < 1 ? _noProgress + dt : 0;
             if (_noProgress > 1.2) StartBacking();
-            return;
-        }
-
-        if (_stopForTow) // three wheels: it has decided to be towed
-        {
-            Drive(car, track, cars, dt, race);
             return;
         }
 
@@ -474,9 +464,6 @@ public sealed class AiDriver
             }
         }
 
-        // Lost a wheel and stopping for the tow: pull over to the edge, out of the way.
-        if (_stopForTow) _laneTarget = (car.Lateral < 0 ? -1 : 1) * maxLane - lineOffsetHere;
-
         // Side awareness: keep a car's width of room from anyone alongside.
         const double usualSideGap = 3.4;
         foreach (var other in cars)
@@ -584,7 +571,6 @@ public sealed class AiDriver
         }
 
         if (car.EngineStopped && car.Speed < 15) targetSpeed = 0; // out of fuel: come to a stop and call the tow
-        if (_stopForTow) targetSpeed = 0;
         if (turningAround) targetSpeed = Math.Min(targetSpeed, 12);
         targetSpeed = Math.Min(targetSpeed, car.SpeedCap); // virtual safety car
         if (beingPassed) targetSpeed = Math.Min(targetSpeed, Physics.VscSpeed); // ease off, so that the waved-by car gets past

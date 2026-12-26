@@ -28,7 +28,7 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 - **Team radio:** your engineer talks to you about the best moment to refuel, gaps, cars nearby, fuel use, tyres and angry rivals. Choose how much: only necessary, normal or everything. The voice is made offline with Flite or eSpeak NG when one of them is installed (on Debian / Ubuntu: `libflite1` or `libespeak-ng1`); otherwise the radio is text only.
 - **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order, and the green flag follows. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The menu sets how easily it comes out: normal, less or none.
 - **Reverse gear:** nobody puts a stuck car back on the track. Press the brake once the car stands still to reverse out. The computer drivers do the same.
-- **Tow:** stuck, too damaged or out of fuel? Stop and press G. After 6 seconds your car is moved to your pit box, where it waits 1.5 times as long as the drive there would have taken. Then your crew takes over.
+- **Tow:** stuck, too damaged or out of fuel? Stop and press G. After 6 seconds your car is moved to your pit box, where it waits 1.5 times as long as the drive there would have taken. With a wheel missing it waits about as long as limping back would take, so limping is a little quicker. Then your crew takes over.
 
 ## Tracks
 

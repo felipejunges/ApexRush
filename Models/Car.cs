@@ -284,7 +284,7 @@ public static class Physics
     /// <summary>A car is moved to its pit box this many seconds after its driver called the tow.</summary>
     public const double TowDelay = 6;
 
-    /// <summary>Tow time: held in the box for this many times the time the car would have needed to drive there.</summary>
+    /// <summary>Tow time: held in the box for this many times the time the car would have needed to drive there (longer on three wheels: <see cref="WheelLossLimpSpeed"/>).</summary>
     public const double TowPenaltyFactor = 1.5;
 
     /// <summary>The tow can only be called with the car (almost) stopped, m/s.</summary>
@@ -394,8 +394,11 @@ public static class Physics
     /// <summary>On three wheels: top speed (m/s, about 100 km/h), and share of the grip and braking left.</summary>
     public const double WheelLossTopSpeed = 28;
 
-    /// <summary>Average speed (m/s) of a car limping round on three wheels, corners included: for the choice between limping and the tow.</summary>
+    /// <summary>Slow average speed (m/s) of a car limping round on three wheels, corners included (measured: 17-24). Sets the tow time of such a car: a higher value makes the tow quicker than limping.</summary>
     public const double WheelLossLimpSpeed = 17;
+
+    /// <summary>Extra tow time (s) on three wheels: keeps the tow slower than limping also where the last bit to the pits is slow.</summary>
+    public const double WheelLossTowExtra = 4;
 
     public const double WheelLossGrip = 0.5;
     public const double WheelLossBrake = 0.6;

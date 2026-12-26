@@ -137,7 +137,7 @@ public sealed class TeamRadio
     private void Watch(Car p)
     {
         if (p.InPitLane || p.Stranded) return;
-        if (p.HasLostWheel) Say(RadioLevel.Necessary, "wheel", $"We've lost a wheel. Bring it in slowly, or stop and call for a tow.", 40, Kind.Urgent);
+        if (p.HasLostWheel) Say(RadioLevel.Necessary, "wheel", $"We've lost a wheel. Bring it in slowly. The tow takes longer.", 40, Kind.Urgent);
         else if (p.Damage >= 0.25 && !p.PitRequested)
             Say(p.Damage >= 0.5 ? RadioLevel.Necessary : RadioLevel.Normal, "damage",
                 $"The car is damaged, about {p.Damage * Physics.DamageTopSpeedLoss * Physics.TopSpeed * 3.6:0} km/h down. Repairs take {p.Damage * Physics.FullRepairTime:0} s.", 90);
