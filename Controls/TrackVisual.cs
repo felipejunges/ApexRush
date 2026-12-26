@@ -22,7 +22,6 @@ public sealed class TrackVisual
     private readonly RibbonMesh _walls = new();
     private readonly RibbonMesh _wallShadows = new();
     private readonly RibbonMesh _pitEdge = new();
-    private readonly RibbonMesh _layBys = new();
     private readonly RibbonMesh _pitRoad = new();
     private Geometry? _playerBox;
     private int _playerBoxIndex = -1;
@@ -154,15 +153,6 @@ public sealed class TrackVisual
                 Line(g, track.PointAt(s, sign * (track.HalfWidth + 0.2)), track.PointAt(s + 2, sign * (track.HalfWidth + 0.2)));
         }
 
-        // Lay-bys of the tow trucks.
-        foreach (var post in track.TruckPosts)
-        {
-            var pad = new List<(Vec2, Vec2)>();
-            for (var d = -Track.LayByStart; d <= Track.LayByEnd; d += 2)
-                pad.Add((track.PointAt(post.S + d, post.Side * (track.HalfWidth - 0.5)), track.PointAt(post.S + d, post.Side * (track.HalfWidth + Track.LayByReach(d, 0)))));
-            _layBys.Add(pad.ToArray());
-        }
-
         // Barriers of a street circuit: 1 m thick, their face at the wall offset. A new run wherever the wall has a gap.
         if (track.HasWalls)
         {
@@ -177,7 +167,7 @@ public sealed class TrackVisual
                     var i = (start + k) % track.Count;
                     var lat = track.WallAt(i, side);
                     var prev = track.WallAt(i - 1, side);
-                    var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 3; // (the slanted ends of a lay-by are no step)
+                    var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3;
                     if (run.Count > 0 && (double.IsNaN(lat) || step))
                     {
                         if (step) run.Add(track.Points[i] + track.Normals[i] * (prev + side * 0.5));
@@ -290,7 +280,7 @@ public sealed class TrackVisual
     public void DrawTrack(DrawingContext ctx, Rect view, int playerBox)
     {
         var tr = _track;
-        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_verge, _vergeColor).Add(_runOff, RunOffColor).Add(_layBys, Wet(PitLaneColor)) // under the pit road, so its junctions stay clean
+        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_verge, _vergeColor).Add(_runOff, RunOffColor) // under the pit road, so its junctions stay clean
             .Add(_pitEdge, Colors.White).Add(_pitRoad, Wet(PitLaneColor)));
         ctx.DrawGeometry(null, _markPen, _pitBoxes);
         ctx.DrawGeometry(null, _pitWallPen, _pitWall);

@@ -137,7 +137,7 @@ public sealed class TeamRadio
     private void Watch(Car p)
     {
         if (p.InPitLane || p.Stranded) return;
-        if (p.HasLostWheel) Say(RadioLevel.Necessary, "wheel", $"We've lost a wheel. Bring it in slowly, or stop and call the truck.", 40, Kind.Urgent);
+        if (p.HasLostWheel) Say(RadioLevel.Necessary, "wheel", $"We've lost a wheel. Bring it in slowly, or stop and call for a tow.", 40, Kind.Urgent);
         else if (p.Damage >= 0.25 && !p.PitRequested)
             Say(p.Damage >= 0.5 ? RadioLevel.Necessary : RadioLevel.Normal, "damage",
                 $"The car is damaged, about {p.Damage * Physics.DamageTopSpeedLoss * Physics.TopSpeed * 3.6:0} km/h down. Repairs take {p.Damage * Physics.FullRepairTime:0} s.", 90);
@@ -403,7 +403,7 @@ public sealed class TeamRadio
     {
         // Compare with the neighbours of a moment ago: a car in the pit lane soon drops down the order.
         foreach (var (car, where) in new[] { (_nearAhead, "ahead of you"), (_nearBehind, "behind you") })
-            if (car is { InPitLane: true, Finished: false, Pit: not PitPhase.OnTruck } && !p.InPitLane)
+            if (car is { InPitLane: true, Finished: false } && !p.InPitLane)
                 Say(RadioLevel.Everything, "pits" + car.Name, $"{car.Name}, the car {where}, is in the pits.", 60);
         _nearAhead = ahead is { InPitLane: false } ? ahead : null;
         _nearBehind = behind is { InPitLane: false } ? behind : null;

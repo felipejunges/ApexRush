@@ -46,7 +46,7 @@ public enum VscSensitivity
     /// <summary>Only for a car stopped for longer or a bigger pile-up.</summary>
     Less,
 
-    /// <summary>Never, except for a tow truck on the track.</summary>
+    /// <summary>Never.</summary>
     None
 }
 
@@ -131,7 +131,6 @@ public sealed class Race
     {
         Settings = settings;
         Track = settings.Track.Build();
-        foreach (var post in Track.TruckPosts) _trucks.Add(new TowTruck(this, post));
         _startHold = 0.3 + _rnd.NextDouble() * 1.0;
         Weather = new Weather(settings, settings.Session switch
         {
@@ -468,9 +467,6 @@ public sealed class Race
             if (!iYield) continue;
             return Math.Sqrt(2 * decel * Math.Max(0, toEntry - 3)); // be able to stop before the junction
         }
-
-        foreach (var truck in _trucks) // it lets cars go first, but once it is in the junction they have to wait
-            if (truck.OnTrack && Math.Abs(t.SignedDelta(truck.TrackS, other)) <= zone + 4) return Math.Sqrt(2 * decel * Math.Max(0, toEntry - 3));
         return double.PositiveInfinity;
     }
 
@@ -689,7 +685,6 @@ public sealed class Race
         if (IsOpenSession) UpdateSession();
 
         UpdateVsc(dt);
-        UpdateTrucks(dt);
         foreach (var car in Cars)
         {
             car.Slipstream = MathUtil.MoveTowards(car.Slipstream, SlipstreamTarget(car), 2.5 * dt);
@@ -705,8 +700,8 @@ public sealed class Race
             car.RecordCheckpoints(Time);
             UpdateDrs(car, prevS);
             if (crossed) EndFuelLap(car);
-            // Towed past the line: the lap only counts once the truck has the car in its box.
-            if (crossed && car.Pit != PitPhase.OnTruck)
+            // Towed past the line: the lap only counts once the tow penalty has been served.
+            if (crossed && car.Pit != PitPhase.TowPenalty)
             {
                 if (IsOpenSession) OnSessionLap(car);
                 else OnLapCompleted(car);
@@ -764,7 +759,7 @@ public sealed class Race
 
     private void ApplyPlayerInput(double dt)
     {
-        if (Player.Finished || Player.InPitLane || Player.Ai != null || Player.Stranded && Player.TowRequested) return; // cool-down lap AI / pit lane autopilot / waiting for the truck
+        if (Player.Finished || Player.InPitLane || Player.Ai != null || Player.Stranded && Player.TowRequested) return; // cool-down lap AI / pit lane autopilot / waiting for the tow
         var target = (InputRight ? 1 : 0) - (InputLeft ? 1 : 0);
         var rate = Math.Sign(target) != Math.Sign(Player.Steer) || target == 0 ? 7.0 : 4.0;
         Player.Steer = LimitPlayerSteer(MathUtil.MoveTowards(Player.Steer, target, rate * dt));
@@ -779,7 +774,7 @@ public sealed class Race
     private double _brakeHeldStopped;
 
     /// <summary>
-    /// Reverse gear: press the brake key once the car stands still. Held on from the stop it only brakes (to call the tow truck,
+    /// Reverse gear: press the brake key once the car stands still. Held on from the stop it only brakes (to call the tow,
     /// say), unless the car is against a wall or another car. The throttle key takes the reverse gear out again.
     /// </summary>
     private void UpdatePlayerReverse(double dt)
@@ -973,7 +968,7 @@ public sealed class Race
         var lapTime = Time - car.LapStartTime;
         car.LastLap = lapTime;
         car.LapStartTime = Time;
-        // A lap the tow truck helped with is not timed.
+        // A lap the tow helped with is not timed.
         var timed = (car.LapsCompleted - 1) * Track.Length >= car.UntimedUntil;
         var best = timed && (double.IsNaN(car.BestLap) || lapTime < car.BestLap);
         if (best) car.BestLap = lapTime;
@@ -1103,10 +1098,17 @@ public sealed class Race
             case PitPhase.Service:
                 UpdateService(car, dt);
                 break;
-            case PitPhase.OnTruck: // carried by its truck, which starts the service in the box
+            case PitPhase.TowPenalty:
                 car.Throttle = 0;
                 car.Brake = 1;
                 car.Steer = 0;
+                car.PitTimer += dt;
+                if (car.PitTimer >= car.TowPenaltyTime)
+                {
+                    // In the box at last: a normal stop (fuel, tyres, repairs), and the car rejoins from there.
+                    car.TowPenaltyTime = 0;
+                    StartService(car, boxS);
+                }
                 break;
             case PitPhase.Garage:
                 car.Throttle = 0;
@@ -1229,7 +1231,7 @@ public sealed class Race
         var toBox = p.Pit switch
         {
             PitPhase.ToBox => Math.Max(0, boxS - Track.SignedS(p.TrackS)),
-            PitPhase.OnTruck => 0,
+            PitPhase.TowPenalty => 0,
             _ => Track.DistanceToPitEntry(p.TrackS) + boxS - Track.PitEntryS
         };
         var arrive = Math.Max(0, p.Fuel - toBox / Track.Length * ExpectedFuelPerLap(p));
@@ -1553,20 +1555,15 @@ public sealed class Race
         var pileUp = enabled && spinning >= spinningCars && _spinningCars < spinningCars;
         _spinningCars = spinning;
 
-        // A tow truck on its way: the VSC stays out until it is back in the pit lane, whatever the menu setting.
-        var truckOut = false;
-        foreach (var t in _trucks) truckOut |= t.NeedsVsc;
-        danger |= truckOut;
-
-        if (stoppedCar != null || pileUp || truckOut && _vsc == VscPhase.None)
+        if (stoppedCar != null || pileUp)
         {
             if (_vsc == VscPhase.None)
             {
                 VscCount++;
                 ClearVscOrder(); // UpdateVscOrder marks the running order; cars stopped on track are left out
                 _vscWaveBy.Clear();
-                var why = pileUp ? "cars spinning" : stoppedCar == null ? "tow truck on track" : stoppedCar.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track";
-                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking except stopped cars and tow trucks", Color.FromRgb(255, 210, 40), 4);
+                var why = pileUp ? "cars spinning" : stoppedCar!.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track";
+                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking except stopped cars", Color.FromRgb(255, 210, 40), 4);
             }
             _vscSince = Time;
             if (_vsc == VscPhase.None) _vsc = VscPhase.Danger;
@@ -1799,7 +1796,7 @@ public sealed class Race
             LostAt = Time
         });
         Message(car.IsPlayer
-                ? "WHEEL LOST! Limp to the pits, or stop and press G for the tow truck"
+                ? "WHEEL LOST! Limp to the pits, or stop and press G for the tow"
                 : $"{car.Name} has lost a wheel!",
             car.IsPlayer ? Color.FromRgb(255, 70, 70) : Color.FromRgb(255, 160, 60), 4);
     }
@@ -1831,21 +1828,22 @@ public sealed class Race
     public bool OnFinalLap(Car car) => !IsOpenSession && EstimateRemainingDistance(car) < Track.Length;
 
     /// <summary>
-    /// A computer driver on three wheels: is it quicker to stop and call the tow truck than to limp on to the pits (or
+    /// A computer driver on three wheels: is it quicker to stop and call the tow than to limp on to the pits (or
     /// to the finish, when that comes first)?
     /// </summary>
     public bool TowPaysOff(Car car)
     {
+        var drive = TimeToPitBox(car, car.TrackS, out _);
         var limpTo = OnFinalLap(car) ? EstimateRemainingDistance(car) : Track.DistanceToPitEntry(car.TrackS);
         var limp = limpTo / Physics.WheelLossLimpSpeed;
         const double stopping = 4;
-        return stopping + TowTime(car) < limp;
+        return stopping + Physics.TowDelay + Physics.TowPenaltyFactor * drive < limp;
     }
 
     /// <summary>
     /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded (the VSC comes out once it has been stopped <see cref="Physics.VscStopTime"/> s).
     /// Nobody puts it back on the track: its driver reverses out (<see cref="Car.Reverse"/>, <see cref="AiDriver.Recover"/>) or calls the
-    /// tow truck (<see cref="RequestTow"/>). It is no longer stranded once it drives freely. A car out of fuel cannot go on: only the truck helps.
+    /// tow (<see cref="RequestTow"/>). It is no longer stranded once it drives freely. A car out of fuel cannot go on: only the tow helps.
     /// </summary>
     private void UpdateStranded(Car car, double dt)
     {
@@ -1859,7 +1857,12 @@ public sealed class Race
         if (car.Stranded)
         {
             var waited = Time - car.StrandedAt;
-            if (car.TowRequested) return; // its truck is on the way
+            if (car.TowRequested)
+            {
+                if (Time - car.TowCalledAt >= Physics.TowDelay) TowToPit(car);
+                return;
+            }
+
             if (car.Speed > Physics.FreeSpeed && !IsTouching(car))
             {
                 car.Stranded = false; // free again
@@ -1879,14 +1882,14 @@ public sealed class Race
         Strand(car);
         if (dry)
             Message(car.IsPlayer
-                    ? "OUT OF FUEL - the engine has stopped. Press G to call the tow truck"
+                    ? "OUT OF FUEL - the engine has stopped. Press G to call the tow"
                     : $"{car.Name} has run out of fuel",
                 car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 4);
         else if (car.IsPlayer)
-            Message("STUCK - hold the brake key to reverse out, or press G for the tow truck",
+            Message("STUCK - hold the brake key to reverse out, or press G for the tow",
                 Color.FromRgb(255, 80, 80), 4);
         else if (car.Ai != null && !car.HasLostWheel && car.Damage < Physics.AiTowDamage)
-            Message(gridlocked && !atCar && !atWall ? $"{car.Name} is stopped on track" : atCar ? $"{car.Name} is stuck with {car.LastCarContactWith?.Name ?? "a tow truck"}" : $"{car.Name} is stuck in the wall",
+            Message(gridlocked && !atCar && !atWall ? $"{car.Name} is stopped on track" : atCar ? $"{car.Name} is stuck with {car.LastCarContactWith?.Name ?? "another car"}" : $"{car.Name} is stuck in the wall",
                 Color.FromRgb(255, 210, 40), 3);
     }
 
@@ -1899,38 +1902,36 @@ public sealed class Race
     }
 
     /// <summary>
-    /// The driver calls the tow truck: stuck, too damaged to go on, or out of fuel. Only with the car (almost) stopped
-    /// on the track. The car is stranded meanwhile and the nearest free truck comes to fetch it (<see cref="TowTruck"/>), under the VSC.
+    /// The driver calls the tow: stuck, too damaged to go on, or out of fuel. Only with the car (almost) stopped
+    /// on the track. The car is stranded meanwhile (calling the tow does not bring out the VSC by itself); it is moved to its pit box after <see cref="Physics.TowDelay"/>.
     /// </summary>
     public void RequestTow(Car car)
     {
         if (car.TowRequested || car.Finished || car.InPitLane || State == RaceState.Countdown) return;
         if (!car.Stranded && car.Velocity.Length > Physics.TowRequestSpeed)
         {
-            if (car.IsPlayer) Message("Stop the car first to call the tow truck (G)", Color.FromRgb(255, 160, 60), 2);
+            if (car.IsPlayer) Message("Stop the car first to call the tow (G)", Color.FromRgb(255, 160, 60), 2);
             return;
         }
 
         if (!car.Stranded) Strand(car);
         car.TowRequested = true;
-        var time = TowTime(car);
-        SendTruck(car);
+        car.TowCalledAt = Time;
         var why = car.Fuel <= 0 ? "out of fuel" : car.HasLostWheel ? "lost a wheel" : car.Damage >= 0.5 ? $"{car.Damage * 100:0}% damage" : "stuck";
         Message(car.IsPlayer
-                ? TruckOf(car) is { } truck ? $"TOW TRUCK called - {truck.DistanceToGo:0} m away, about {time:0}s until you are in your pit box"
-                    : "TOW TRUCK called - all are busy, you get the first free one"
-                : $"{car.Name} calls the tow truck ({why})",
+                ? $"TOW called - to your pit box in {Physics.TowDelay:0}s, plus a time penalty there"
+                : $"{car.Name} calls the tow ({why})",
             car.IsPlayer ? Color.FromRgb(255, 160, 60) : Color.FromRgb(255, 210, 40), 3);
     }
 
-    /// <summary>G: the player calls the tow truck.</summary>
+    /// <summary>G: the player calls the tow.</summary>
     public void RequestPlayerTow()
     {
         if (Paused || Player.Ai != null) return;
         if (Player.InPitLane || Player.Finished || State != RaceState.Running) return;
         if (Player.TowRequested)
         {
-            Message(TruckOf(Player) is { } truck ? $"Tow truck on its way: {truck.DistanceToGo:0} m" : "All tow trucks are busy - you get the first free one", Color.FromRgb(255, 160, 60), 2);
+            Message($"Tow in: {Math.Max(0, Physics.TowDelay - (Time - Player.TowCalledAt)):0}s", Color.FromRgb(255, 160, 60), 2);
             return;
         }
         RequestTow(Player);
@@ -1939,61 +1940,35 @@ public sealed class Race
     /// <summary>Times a car was towed in this race.</summary>
     public int TowCount { get; private set; }
 
-    private readonly List<TowTruck> _trucks = new();
-
-    /// <summary>One for each post beside the track.</summary>
-    public IReadOnlyList<TowTruck> Trucks => _trucks;
-
-    /// <summary>The truck that is coming for <paramref name="car"/> or carries it.</summary>
-    public TowTruck? TruckOf(Car car)
-    {
-        foreach (var t in _trucks)
-            if (t.Client == car) return t;
-        return null;
-    }
-
-    private void UpdateTrucks(double dt)
-    {
-        foreach (var car in Cars) // called while all trucks were busy
-            if (car.TowRequested && TruckOf(car) == null) SendTruck(car);
-        foreach (var t in _trucks) t.Update(dt);
-    }
-
-    /// <summary>The free truck that has the shortest way to <paramref name="car"/> (they only drive in the racing direction); null: all are busy.</summary>
-    private TowTruck? NearestTruck(Car car)
-    {
-        TowTruck? nearest = null;
-        foreach (var t in _trucks)
-            if (t.Available && (nearest == null || t.WayTo(car) < nearest.WayTo(car))) nearest = t;
-        return nearest;
-    }
-
-    private void SendTruck(Car car) => NearestTruck(car)?.Call(car);
-
     /// <summary>
-    /// Seconds from the call until the car is in its box: the nearest free truck drives to the car and takes it round to the pits.
+    /// Seconds <paramref name="car"/> would need from lap distance <paramref name="s"/> to its pit box: to the pit
+    /// entry at its race pace, then down the pit lane at the limiter. Also returns that distance along the lap.
     /// </summary>
-    public double TowTime(Car car)
+    public double TimeToPitBox(Car car, double s, out double distance)
     {
-        var truck = TruckOf(car) ?? NearestTruck(car);
-        var way = truck?.WayTo(car) ?? Track.Length / 2;
-        var onTrack = TowTruck.DriveTime(Track, car.TrackS - way, way) + TowTruck.DriveTime(Track, car.TrackS, Track.DistanceToPitEntry(car.TrackS));
-        const double starting = 8; // a gap in the traffic, driving out of the lay-by and getting up to speed
-        return starting + onTrack + (Track.PitBoxS(PitBoxOf(car)) - Track.PitEntryS) / Physics.PitSpeedLimit +
-               Physics.TruckLoadTime + Physics.TruckUnloadTime;
+        var boxS = Track.PitBoxS(PitBoxOf(car));
+        var toEntry = Track.DistanceToPitEntry(s);
+        var lane = Math.Max(0, boxS - Track.PitEntryS);
+        distance = toEntry + lane;
+        var lap = !double.IsNaN(car.BestLap) ? car.BestLap
+            : Cars.Where(c => !double.IsNaN(c.BestLap)).Select(c => c.BestLap).DefaultIfEmpty(Track.Length / 40).Average();
+        return toEntry / (Track.Length / lap) + lane / Physics.PitSpeedLimit;
     }
 
     /// <summary>
-    /// The truck has reached the car. From here on it is carried round to its box. It is classified where it got stuck until it is
-    /// there: the lap that ends on the way only counts then, and is not timed.
+    /// The car is moved to its pit box at once. The penalty: it waits there <see cref="Physics.TowPenaltyFactor"/>
+    /// times the time it would have needed to drive there, then gets a normal pit stop (fuel, tyres, repairs). Its race
+    /// distance moves on to the box; if that is past the line, the lap is completed only when that time has passed, and it
+    /// is not timed.
     /// </summary>
-    internal void LoadOnTruck(Car car)
+    private void TowToPit(Car car)
     {
         car.PitBox = PitBoxOf(car);
+        var drive = TimeToPitBox(car, car.TrackS, out var distance);
         car.TowedFrom = car.Progress;
-        car.UntimedUntil = car.Progress + Track.DistanceToPitEntry(car.TrackS) + Track.PitBoxS(car.PitBox) - Track.PitEntryS;
-        car.Speed = 0;
-        car.SetVelocity(Vec2.Zero);
+        var progress = car.Progress + distance;
+        car.PlaceAt(Track, Track.PitBoxS(car.PitBox), Track.PitBoxLateral, progress);
+        car.UntimedUntil = progress;
         car.Stranded = false;
         car.TowRequested = false;
         car.StuckTimer = 0;
@@ -2002,74 +1977,19 @@ public sealed class Race
         car.DrsAllowed = false;
         car.BlueFlagFor = null;
         car.LapValid = false;
-        car.Pit = PitPhase.OnTruck;
+        car.Pit = PitPhase.TowPenalty;
         car.PitTimer = 0;
+        car.TowPenaltyTime = Math.Max(1, Physics.TowPenaltyFactor * drive);
+        // The crew has been getting ready since the tow was called.
         car.Tows++;
         TowCount++;
-        Message(car.IsPlayer ? "The tow truck is here - it takes you to your pit box" : $"{car.Name} is picked up by the tow truck",
-            car.IsPlayer ? Color.FromRgb(255, 160, 60) : Color.FromRgb(255, 210, 40), 3);
+        Message(car.IsPlayer
+                ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({Physics.TowPenaltyFactor:0.#}x the {drive:0.0}s drive), then the crew takes over"
+                : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s",
+            car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), 4);
     }
 
-    /// <summary>Unloaded in its box: a normal pit stop (fuel, tyres, repairs), and the car rejoins from there.</summary>
-    internal void TowArrived(Car car, double boxS) => StartService(car, boxS);
-
-    /// <summary>The nearest tow truck on the track ahead of <paramref name="car"/> within <paramref name="range"/> m, or alongside.</summary>
-    public TowTruck? TruckAhead(Car car, double range, out double gap)
-    {
-        TowTruck? found = null;
-        gap = double.PositiveInfinity;
-        if (car.InPitLane || car.GhostTimer > 0) return null;
-        foreach (var t in _trucks)
-        {
-            if (!t.OnTrack) continue;
-            var ds = Track.SignedDelta(t.TrackS, car.TrackS);
-            if (ds < -8 || ds > range || ds >= gap) continue;
-            gap = ds;
-            found = t;
-        }
-
-        return found;
-    }
-
-    /// <summary>Cars that run into a tow truck bounce off it: it is heavy and hardly moves. Neither of them is damaged.</summary>
-    private void HitTrucks()
-    {
-        const double axle = 1.3;
-        const double reach = Physics.CarRadius + TowTruck.Radius;
-        foreach (var truck in _trucks)
-        {
-            if (!truck.Solid) continue;
-            foreach (var car in Cars)
-            {
-                if (car.InPitLane || car.GhostTimer > 0 || (car.Position - truck.Position).LengthSquared > 64) continue;
-                if (Track.HasBridge && Math.Abs(Track.SignedDelta(car.TrackS, truck.TrackS)) > 40) continue;
-                foreach (var onTruck in TowTruck.Axles)
-                foreach (var onCar in new[] { -axle, axle })
-                {
-                    var d = car.Position + car.Forward * onCar - (truck.Position + truck.Forward * onTruck);
-                    var distance = d.Length;
-                    if (distance >= reach || distance < 1e-3) continue;
-                    var n = d / distance; // from the truck to the car
-                    car.Position += n * ((reach - distance) * (1 - Physics.TruckPushShare));
-                    var closing = -Vec2.Dot(car.Velocity - truck.Velocity, n);
-                    var push = Vec2.Zero;
-                    if (closing > 0)
-                    {
-                        var bounce = closing < Physics.BounceMinClosing ? 0 : Math.Max(Physics.CarRestitution * closing, Math.Min(Physics.CarMinBounce, 3 * closing));
-                        push = n * (closing + bounce);
-                        car.ApplyImpact(push * (1 - Physics.TruckPushShare), Vec2.Zero);
-                        if (Time - car.LastCarContact > 0.5) ContactStarted?.Invoke(car, car, closing);
-                    }
-
-                    truck.Push(n * -((reach - distance) * Physics.TruckPushShare), push * -Physics.TruckPushShare);
-                    car.LastCarContact = Time;
-                    car.LastCarContactWith = null; // not another car
-                }
-            }
-        }
-    }
-
-    /// <summary>Out of fuel, or waiting for the tow truck.</summary>
+    /// <summary>Out of fuel, or waiting for the tow.</summary>
     private static void HoldStill(Car car)
     {
         car.Reverse = false;
@@ -2112,18 +2032,11 @@ public sealed class Race
 
     public double PlayerStuckCarGap { get; private set; }
 
-    /// <summary>The tow truck ahead of the player (null if none).</summary>
-    public TowTruck? PlayerTruckAhead { get; private set; }
-
-    public double PlayerTruckGap { get; private set; }
-
     private void UpdateStuckCarWarning()
     {
         var p = Player;
         var gap = double.NaN;
         PlayerStuckCarAhead = p.Finished || p.Stranded ? null : StrandedAhead(p, Physics.StuckCarWarningDistance, out gap);
-        PlayerTruckAhead = p.Finished || p.Stranded ? null : TruckAhead(p, Physics.StuckCarWarningDistance, out gap);
-        PlayerTruckGap = PlayerTruckAhead != null ? Math.Max(0, gap) : double.NaN;
         PlayerStuckCarGap = PlayerStuckCarAhead != null ? Math.Max(0, gap) : double.NaN;
     }
 
@@ -2136,8 +2049,6 @@ public sealed class Race
         foreach (var g in Cars)
         {
             if (g.GhostTimer <= 0 || g.GhostTimer > 0.1 || g.InPitLane) continue;
-            foreach (var t in _trucks)
-                if (t.OnTrack && (t.Position - g.Position).Length < 9) g.GhostTimer = 0.1;
             foreach (var o in Cars)
             {
                 if (o == g || o.InPitLane) continue;
@@ -2172,8 +2083,6 @@ public sealed class Race
                 if (impact >= 0) RegisterContact(a, b, impact);
             }
         }
-
-        HitTrucks();
     }
 
     // Last time each pair of cars was touching: a contact (one hit or a long rub) only counts once.
@@ -2298,11 +2207,11 @@ public sealed class Race
 
     /// <summary>
     /// Race distance that counts for the classification: frozen at the line once a car has finished, and where the
-    /// car got stuck while its tow truck brings it back.
+    /// car got stuck while it serves a tow penalty.
     /// </summary>
     public double ClassifiedDistance(Car c) =>
         c.Finished && !IsOpenSession ? c.FinishLaps * Track.Length
-        : c.Pit == PitPhase.OnTruck ? c.TowedFrom
+        : c.Pit == PitPhase.TowPenalty ? c.TowedFrom
         : c.Progress;
 
     /// <summary>Laps completed for the classification (not counting the cool-down lap).</summary>

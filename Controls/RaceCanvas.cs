@@ -333,13 +333,9 @@ public sealed class RaceCanvas : Control
                 DrawGhost(ctx, upper);
                 if (_debug) DrawWakeCones(ctx, view, upper);
                 DrawSpray(ctx, view, upper);
-                foreach (var truck in _race.Trucks)
-                    if ((!truck.InPitLane && track.OnBridge(truck.TrackS)) == upper) TowTruckVisual.Draw(ctx, truck, view, _race.Time);
                 foreach (var car in _race.Cars.OrderBy(c => c.IsPlayer ? 1 : 0))
                 {
-                    var carried = car.Pit == PitPhase.OnTruck;
-                    if (carried && _race.TruckOf(car) is { Hidden: true }) continue;
-                    if (((!car.InPitLane || carried) && track.OnBridge(car.TrackS)) != upper) continue;
+                    if ((!car.InPitLane && track.OnBridge(car.TrackS)) != upper) continue;
                     var p = new Point(car.Position.X, car.Position.Y);
                     if (!view.Contains(p)) continue;
                     DrawCar(ctx, car);
@@ -1110,7 +1106,7 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{lap}", x + 130, y + 1, 11, lap < leaderLap ? Hud.Grey : Hud.White, false, TextAlign.Center); // grey: lapped
             Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true);
             Text(ctx, $"{c.LapsSincePit}", x + 160, y + 1, 11, Hud.Grey); // laps since the last pit stop
-            if (c.Pit == PitPhase.OnTruck) Text(ctx, "TOW", x + 184, y, 11, Hud.Red, true);
+            if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Red, true);
             else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
@@ -1261,7 +1257,7 @@ public sealed class RaceCanvas : Control
             PitPhase.Service when p.PitServiceDone => "READY - [P] to leave the box",
             PitPhase.Service => $"FUELLING {p.Fuel * 100:0}% - [P] release",
             PitPhase.ToExit => "PIT EXIT - limiter on",
-            PitPhase.OnTruck => "ON THE TOW TRUCK",
+            PitPhase.TowPenalty => $"TOW PENALTY {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s",
             PitPhase.Garage when p.Finished => "IN THE GARAGE - session over",
             PitPhase.Garage => "IN THE GARAGE - press UP to go out",
             _ when p.PitRequested => p.CrewReady < 1 ? $"PIT - crew ready in {p.CrewReadyIn:0}s [P to cancel]" : "PIT - crew ready [P to cancel]",
@@ -1414,14 +1410,6 @@ public sealed class RaceCanvas : Control
         var start = t.PointAt(0);
         var sp = new Point(start.X, start.Y).Transform(m);
         ctx.FillRectangle(Hud.White, new Rect(sp.X - 2, sp.Y - 5, 4, 10));
-        foreach (var truck in race.Trucks)
-        {
-            if (!truck.Visible) continue;
-            var tp = new Point(truck.Position.X, truck.Position.Y).Transform(m);
-            var r = truck.Available ? 2.5 : 4.5; // small: waiting at its post
-            ctx.FillRectangle(Hud.Orange, new Rect(tp.X - r, tp.Y - r, 2 * r, 2 * r));
-        }
-
         foreach (var c in race.Cars.OrderBy(c => c.IsPlayer))
         {
             var cp = new Point(c.Position.X, c.Position.Y).Transform(m);
@@ -1488,23 +1476,18 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"!! STUCK CAR AHEAD - {race.PlayerStuckCarGap:0} m, {side} - slow down !!", w / 2, 236, 20,
                 blink ? Hud.Black : Hud.Yellow, true, TextAlign.Center, blink ? VscBrush : Hud.Panel);
         }
-        else if (race.PlayerTruckAhead is { } truck && race.State == RaceState.Running)
-        {
-            var side = Math.Abs(truck.Lateral) < 1.5 ? "in the MIDDLE" : truck.Lateral < 0 ? "on the LEFT" : "on the RIGHT";
-            Text(ctx, $"TOW TRUCK AHEAD - {race.PlayerTruckGap:0} m, {side}", w / 2, 236, 18, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
-        }
         if (p.Stranded)
             Text(ctx, p.TowRequested
-                    ? race.TruckOf(p) is { } coming ? $"TOW TRUCK on its way - {coming.DistanceToGo:0} m" : "All tow trucks are busy - you get the first free one"
+                    ? $"TOW in {Math.Max(0, Physics.TowDelay - (race.Time - p.TowCalledAt)):0.0}s"
                     : p.EngineStopped
-                        ? "ENGINE STOPPED - press G for the tow truck"
+                        ? "ENGINE STOPPED - press G for the tow"
                         : "STUCK - hold DOWN to reverse out  ·  G = tow to the pits",
                 w / 2, h - 96, 20, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
-        else if (p.Pit == PitPhase.OnTruck)
-            Text(ctx, $"ON THE TOW TRUCK - {race.TruckOf(p)?.DistanceToGo ?? 0:0} m to your box",
+        else if (p.Pit == PitPhase.TowPenalty)
+            Text(ctx, $"TOW PENALTY - {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s until the crew may start",
                 w / 2, h - 96, 20, Hud.Red, true, TextAlign.Center, Hud.Panel);
         else if (race.State == RaceState.Running && !p.InPitLane && !p.Finished && p.Velocity.Length < Physics.TowRequestSpeed && p.Damage >= 0.5)
-            Text(ctx, "Car too damaged? G = call the tow truck", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
+            Text(ctx, "Car too damaged? G = call the tow", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
 
         // DRS available: flashy banner while the player may open it
         if (race.State == RaceState.Running && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
@@ -1527,9 +1510,9 @@ public sealed class RaceCanvas : Control
         if (race.State == RaceState.Running && !p.Finished)
         {
             string? warn = null;
-            if (p.InPitLane) { } // in the crew's hands, or on the tow truck
-            else if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow truck";
-            else if (p.HasLostWheel) warn = "WHEEL LOST - box, or stop and press G for the tow truck!";
+            if (p.InPitLane) { } // in the crew's hands, or serving the tow penalty
+            else if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow";
+            else if (p.HasLostWheel) warn = "WHEEL LOST - box, or stop and press G for the tow!";
             else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
