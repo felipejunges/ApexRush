@@ -546,7 +546,7 @@ public sealed class AiDriver
             if ((needFuel || needTyres || needOtherTyres || needRepair) && toEntry > 350 && toEntry < track.Length * 0.6)
             {
                 car.PitRequested = true;
-                car.NextCompound = race.NeedWetTyres ? TyreCompound.Wet : Race.SlicksFor(car, remaining);
+                car.NextCompound = race.TyresFor(car, remaining);
             }
         }
     }

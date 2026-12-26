@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -21,8 +22,8 @@ public sealed record MenuSettings
     public int Minutes { get; init; } = 5;
     public int Consumption { get; init; } = RaceSettings.FullConsumption;
     public TrackConditions Conditions { get; init; } = TrackConditions.Dry;
-    public bool StartsWet { get; init; }
-    public int WeatherChangeMinutes { get; init; } = 3;
+    public WeatherStage StartWeather { get; init; }
+    public IReadOnlyList<WeatherChange>? WeatherChanges { get; init; } = [];
     public TyreCompound StartCompound { get; init; } = TyreCompound.Soft;
 
     /// <summary>Percent of the tank.</summary>

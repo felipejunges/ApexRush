@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using ApexRush.Models;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -56,14 +57,17 @@ public partial class MenuViewModel : ViewModelBase
         IsConsumption4 = !(IsConsumption1 || IsConsumption2);
         IsHardTyre = o.StartCompound == TyreCompound.Hard;
         IsWetTyre = o.StartCompound == TyreCompound.Wet;
-        IsSoft = !(IsHardTyre || IsWetTyre);
+        IsInterTyre = o.StartCompound == TyreCompound.Intermediate;
+        IsSoft = !(IsHardTyre || IsWetTyre || IsInterTyre);
         IsTrackWet = o.Conditions == TrackConditions.Wet;
         IsTrackRandom = o.Conditions == TrackConditions.Random;
         IsTrackCustom = o.Conditions == TrackConditions.Custom;
         IsTrackGodMode = o.Conditions == TrackConditions.GodMode;
         IsTrackDry = !(IsTrackWet || IsTrackRandom || IsTrackCustom || IsTrackGodMode);
-        StartsWet = o.StartsWet;
-        WeatherChangeMinutes = Math.Clamp(o.WeatherChangeMinutes, 0, 60);
+        StartWeatherIndex = Math.Clamp((int)o.StartWeather, 0, WeatherNames.Count - 1);
+        WeatherChanges.Clear();
+        foreach (var c in (o.WeatherChanges ?? []).Where(c => c != null && Enum.IsDefined(c.Stage)).OrderBy(c => c.Minute))
+            AddWeatherChange(c with { Minute = Math.Clamp(c.Minute, 0, MaxWeatherMinute) });
         StartFuel = Math.Clamp(o.StartFuel, 10, 100);
         IsManual = o.ManualGearbox;
         IsAutomatic = !IsManual;
@@ -110,11 +114,11 @@ public partial class MenuViewModel : ViewModelBase
     public IReadOnlyList<TrackDefinition> Tracks => TrackLibrary.All;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(TrackInfo), nameof(FuelHint), nameof(ConsumptionHint), nameof(QualifyingInfo), nameof(RecordInfo))]
+    [NotifyPropertyChangedFor(nameof(TrackInfo), nameof(FuelHint), nameof(ConsumptionHint), nameof(QualifyingInfo), nameof(RecordInfo), nameof(ConditionsHint))]
     private TrackDefinition _selectedTrack;
 
     // Session
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsPractice), nameof(StartButtonText), nameof(HasGhostOption))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsPractice), nameof(StartButtonText), nameof(HasGhostOption), nameof(ConditionsHint))]
     private bool _isRaceSession = true;
 
     public bool IsPractice
@@ -134,7 +138,7 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] private bool _isStartLast;
     [ObservableProperty] private bool _isStartRandom;
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(StartButtonText), nameof(HasGhostOption))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(StartButtonText), nameof(HasGhostOption), nameof(ConditionsHint))]
     private bool _isStartQualify;
 
     // Ghost in practice / qualifying (V changes it while driving)
@@ -161,7 +165,7 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(OpponentsText))]
     private double _opponents = 7;
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint), nameof(IsTimeMode))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint), nameof(IsTimeMode), nameof(ConditionsHint))]
     private bool _isLapsMode = true;
 
     public bool IsTimeMode
@@ -170,7 +174,7 @@ public partial class MenuViewModel : ViewModelBase
         set => IsLapsMode = !value;
     }
 
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint))]
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint), nameof(ConditionsHint))]
     private decimal? _laps = 5;
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelHint))]
@@ -207,6 +211,7 @@ public partial class MenuViewModel : ViewModelBase
 
     [ObservableProperty] private bool _isSoft = true;
     [ObservableProperty] private bool _isHardTyre;
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isInterTyre;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isWetTyre;
 
     // Track conditions
@@ -216,15 +221,41 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackCustom;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private bool _isTrackGodMode;
 
-    /// <summary>Custom conditions: how it starts, and every how many minutes the rain starts or stops (0 = never).</summary>
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(StartsDry), nameof(ConditionsHint))] private bool _startsWet;
-    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private decimal? _weatherChangeMinutes = 3;
+    // Custom conditions: the weather at the start, and the list of changes
+    public static IReadOnlyList<string> WeatherNames { get; } = ["Sunny", "Cloudy", "Light rain", "Rain", "Thunderstorm"]; // as WeatherStage
+    private const double MaxWeatherMinute = 180;
 
-    public bool StartsDry
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(ConditionsHint))] private int _startWeatherIndex;
+
+    public ObservableCollection<WeatherChangeViewModel> WeatherChanges { get; } = [];
+
+    /// <summary>A new line in the list: a few minutes after the last one, one stage worse (or better after a thunderstorm).</summary>
+    [RelayCommand]
+    private void AddWeather()
     {
-        get => !StartsWet;
-        set => StartsWet = !value;
+        var last = SortedWeatherChanges().LastOrDefault() ?? new WeatherChange(0, StartWeather);
+        AddWeatherChange(new WeatherChange(Math.Min(MaxWeatherMinute, last.Minute + 3),
+            last.Stage == WeatherStage.Thunderstorm ? WeatherStage.Rain : last.Stage + 1));
     }
+
+    private void AddWeatherChange(WeatherChange change)
+    {
+        WeatherChanges.Add(new WeatherChangeViewModel(change, line =>
+        {
+            WeatherChanges.Remove(line);
+            OnPropertyChanged(nameof(ConditionsHint));
+        }));
+        OnPropertyChanged(nameof(ConditionsHint));
+    }
+
+    private List<WeatherChange> SortedWeatherChanges() => WeatherChanges.Select(l => l.Change).OfType<WeatherChange>().OrderBy(c => c.Minute).ToList();
+
+    private WeatherStage StartWeather => (WeatherStage)Math.Max(0, StartWeatherIndex);
+
+    private TyreCompound StartCompound => IsHardTyre ? TyreCompound.Hard
+        : IsInterTyre ? TyreCompound.Intermediate
+        : IsWetTyre ? TyreCompound.Wet
+        : TyreCompound.Soft;
 
     private TrackConditions Conditions => IsTrackWet ? TrackConditions.Wet
         : IsTrackRandom ? TrackConditions.Random
@@ -232,21 +263,35 @@ public partial class MenuViewModel : ViewModelBase
         : IsTrackGodMode ? TrackConditions.GodMode
         : TrackConditions.Dry;
 
+    /// <summary>How long a race over laps takes: the changes of the weather are set in minutes.</summary>
+    private string RaceTimeText => IsRaceSession && IsLapsMode
+        ? $" The race takes about {Math.Max(1, (double)(Laps ?? 1) * SelectedTrack.Build().Length / SelectedTrack.RaceSpeed / 60):0} min."
+        : "";
+
     public string ConditionsHint
     {
         get
         {
-            var (text, wetStart) = Conditions switch
+            var (text, start) = Conditions switch
             {
-                TrackConditions.Wet => ("It rains all the time.", (bool?)true),
-                TrackConditions.Random => ("Dry or wet at the start, and it may change at any time. If your starting tyres do not suit the start, the team changes them.", null),
-                TrackConditions.Custom => ((WeatherChangeMinutes ?? 0) == 0 ? "Stays like this for the whole session."
-                    : $"The rain {(StartsWet ? "stops" : "starts")} after {WeatherChangeMinutes:0} min, and changes again every {WeatherChangeMinutes:0} min.", StartsWet),
-                TrackConditions.GodMode => ("Starts dry. N starts and stops the rain while driving.", false),
-                _ => ("No rain.", false)
+                TrackConditions.Wet => ("It rains all the time.", (WeatherStage?)WeatherStage.Rain),
+                TrackConditions.Random => ("Any weather at the start, from sunny to a thunderstorm, and it may change at any time: your crew has the forecast for 5, 10 and 15 minutes ahead. If your starting tyres do not suit the start, the team changes them.", null),
+                TrackConditions.Custom => (WeatherChanges.Count == 0 ? "Stays like this for the whole session."
+                    : "Minutes count from the start of the session, in any order." + (IsRaceSession && IsStartQualify ? " Qualifying and the race both follow the list." : "") + RaceTimeText,
+                    StartWeather),
+                TrackConditions.GodMode => ("Starts sunny. 9 makes the weather better and 0 makes it worse while driving.", WeatherStage.Sunny),
+                _ => ("Sunny all the time.", WeatherStage.Sunny)
             };
-            var tyres = wetStart == true && !IsWetTyre ? " Your starting tyres are slicks: they stay cold in the wet."
-                : wetStart == false && IsWetTyre ? " Your starting tyres are wets: they overheat on a dry track." : "";
+            var tyres = (start, StartCompound) switch
+            {
+                (null, _) => "",
+                ( <= WeatherStage.Cloudy, TyreCompound.Wet or TyreCompound.Intermediate) => " Your starting tyres are for the rain: they overheat on a dry track.",
+                (WeatherStage.LightRain, TyreCompound.Wet) => " Your starting tyres are wets: intermediates are faster in light rain.",
+                (WeatherStage.LightRain, TyreCompound.Soft or TyreCompound.Hard) => " Your starting tyres are slicks: intermediates are faster in light rain.",
+                ( >= WeatherStage.Rain, TyreCompound.Intermediate) => " Your starting tyres are intermediates: wets are faster in this much rain.",
+                ( >= WeatherStage.Rain, not TyreCompound.Wet) => " Your starting tyres are slicks: they stay cold in the wet.",
+                _ => ""
+            };
             return text + tyres;
         }
     }
@@ -307,12 +352,12 @@ public partial class MenuViewModel : ViewModelBase
             Mode = IsLapsMode ? RaceMode.Laps : RaceMode.Time,
             Laps = (int)Math.Clamp(Laps ?? 5, 1, 99),
             Minutes = (int)Math.Clamp(Minutes ?? 5, 1, 120),
-            StartCompound = IsHardTyre ? TyreCompound.Hard : IsWetTyre ? TyreCompound.Wet : TyreCompound.Soft,
+            StartCompound = StartCompound,
             StartFuel = StartFuel / 100.0,
             Consumption = Consumption,
             Conditions = Conditions,
-            StartsWet = StartsWet,
-            WeatherChangeMinutes = (int)Math.Clamp(WeatherChangeMinutes ?? 0, 0, 60),
+            StartWeather = StartWeather,
+            WeatherChanges = SortedWeatherChanges(),
             ManualGearbox = IsManual,
             Vsc = IsVscNone ? VscSensitivity.None : IsVscLess ? VscSensitivity.Less : VscSensitivity.Normal,
             BrakingGuide = BrakingGuide,
@@ -330,8 +375,8 @@ public partial class MenuViewModel : ViewModelBase
             Minutes = settings.Minutes,
             Consumption = settings.Consumption,
             Conditions = settings.Conditions,
-            StartsWet = settings.StartsWet,
-            WeatherChangeMinutes = settings.WeatherChangeMinutes,
+            StartWeather = settings.StartWeather,
+            WeatherChanges = settings.WeatherChanges,
             StartCompound = settings.StartCompound,
             StartFuel = StartFuel,
             ManualGearbox = settings.ManualGearbox,

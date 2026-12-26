@@ -205,8 +205,8 @@ public sealed class RaceCanvas : Control
             case Key.G when !repeat:
                 _race.RequestPlayerTow();
                 break;
-            case Key.N when !repeat:
-                if (_race.Weather.CanToggle) _race.ToggleRain();
+            case Key.D9 or Key.D0 when !repeat:
+                if (_race.Weather.CanChange) _race.ChangeWeather(e.Key == Key.D9 ? -1 : 1);
                 else _race.Message("Only \"God mode\" track conditions let you change the weather (menu)", Color.FromRgb(200, 200, 200), 2);
                 break;
             case Key.H:
@@ -344,9 +344,10 @@ public sealed class RaceCanvas : Control
     private static readonly IBrush DebugDim = new ImmutableSolidColorBrush(Color.FromRgb(130, 130, 140));
 
     private static readonly IBrush SprayBrush = new ImmutableSolidColorBrush(Color.FromRgb(215, 225, 240));
-    private static readonly IBrush RainShade = new ImmutableSolidColorBrush(Color.FromArgb(50, 10, 18, 35));
+    private static readonly IBrush GloomShade = new ImmutableSolidColorBrush(Color.FromArgb(90, 10, 18, 35)); // at its darkest
     private static readonly IPen RainPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(110, 200, 220, 250)), 1.2);
-    private double _rain; // how heavy the rain on the screen is, 0..1
+    private double _rain; // how heavy the rain on the screen is: 1 = rain, 2 = thunderstorm
+    private double _gloom; // how dark the sky makes it, 0..2
     private double _rainTime;
 
     /// <summary>Spray thrown up behind the cars on a wet track.</summary>
@@ -373,16 +374,27 @@ public sealed class RaceCanvas : Control
         }
     }
 
-    /// <summary>Rain over the picture, under the HUD: it comes and goes within a few seconds.</summary>
+    /// <summary>Clouds, rain and lightning over the picture, under the HUD: it comes and goes within a few seconds.</summary>
     private void DrawRain(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
         var dt = Math.Clamp(race.Time - _rainTime, 0, 0.1); // stands still while paused
-        if (race.Time - _rainTime is > 1 or < 0) _rain = race.Weather.Raining ? 1 : 0; // a new session
+        var (rain, gloom) = race.Weather.Stage switch
+        {
+            WeatherStage.Sunny => (0.0, 0.0),
+            WeatherStage.Cloudy => (0, 0.6),
+            WeatherStage.LightRain => (0.3, 0.8),
+            WeatherStage.Rain => (1, 1.2),
+            _ => (2, 2)
+        };
+        if (race.Time - _rainTime is > 1 or < 0) (_rain, _gloom) = (rain, gloom); // a new session
         _rainTime = race.Time;
-        _rain = MathUtil.MoveTowards(_rain, race.Weather.Raining ? 1 : 0, dt / 5);
+        _rain = MathUtil.MoveTowards(_rain, rain, dt / 5);
+        _gloom = MathUtil.MoveTowards(_gloom, gloom, dt / 5);
+        if (_gloom > 0)
+            using (ctx.PushOpacity(_gloom / 2)) ctx.FillRectangle(GloomShade, new Rect(0, 0, w, h));
+        if (race.Weather.Stage == WeatherStage.Thunderstorm) DrawLightning(ctx, w, h);
         if (_rain <= 0) return;
-        using (ctx.PushOpacity(_rain)) ctx.FillRectangle(RainShade, new Rect(0, 0, w, h));
         var drops = (int)(170 * _rain);
         for (var i = 0; i < drops; i++)
         {
@@ -393,6 +405,18 @@ public sealed class RaceCanvas : Control
             var x = Scatter(i * 7.1 + round % 1000 * 3.3) * (w + 40);
             ctx.DrawLine(RainPen, new Point(x, y), new Point(x - 4, y + 20));
         }
+    }
+
+    /// <summary>A soft flash over the whole picture, once in a while: in most of the 9 s slots, at any moment.</summary>
+    private void DrawLightning(DrawingContext ctx, double w, double h)
+    {
+        const double every = 9, length = 0.6;
+        var slot = Math.Floor(_rainTime / every);
+        if (Scatter(slot + 0.3) < 0.3) return;
+        var since = _rainTime - slot * every - Scatter(slot + 0.7) * (every - length);
+        if (since is < 0 or > length) return;
+        var strength = since < 0.05 ? since / 0.05 : 1 - (since - 0.05) / (length - 0.05);
+        using (ctx.PushOpacity(0.28 * strength)) ctx.FillRectangle(SprayBrush, new Rect(0, 0, w, h));
     }
 
     /// <summary>A number 0..1 that looks random but is always the same for the same <paramref name="n"/>.</summary>
@@ -793,10 +817,10 @@ public sealed class RaceCanvas : Control
     {
         var rec = _race!.Ghost;
         if (rec.Ghost is not { } ghost) return;
-        ctx.FillRectangle(Hud.Panel, new Rect(12, 190, 250, 30), 8);
-        Text(ctx, $"{(rec.Source == GhostSource.Session ? "SESSION GHOST" : "GHOST")} {MathUtil.FormatTime(ghost.Time)}", 24, 197, 12, GhostBrush, true);
+        ctx.FillRectangle(Hud.Panel, new Rect(12, 268, 250, 30), 8);
+        Text(ctx, $"{(rec.Source == GhostSource.Session ? "SESSION GHOST" : "GHOST")} {MathUtil.FormatTime(ghost.Time)}", 24, 275, 12, GhostBrush, true);
         if (!rec.Running || double.IsNaN(rec.Delta)) return;
-        Text(ctx, rec.Delta.ToString("+0.00;-0.00;0.00"), 250, 194, 16, rec.Delta <= 0 ? Hud.Green : Hud.Red, true, TextAlign.Right);
+        Text(ctx, rec.Delta.ToString("+0.00;-0.00;0.00"), 250, 272, 16, rec.Delta <= 0 ? Hud.Green : Hud.Red, true, TextAlign.Right);
     }
 
     /// <summary>Team radio: the engineer's message, wrapped, on the left between the two panels.</summary>
@@ -811,7 +835,7 @@ public sealed class RaceCanvas : Control
             lines[^1] += (lines[^1].Length > 0 ? " " : "") + word;
         }
 
-        const double y = 230;
+        var y = _race.Ghost.Ghost != null ? 302.0 : 268.0; // under the position panel, and the ghost panel when there is one
         ctx.FillRectangle(Hud.Panel, new Rect(12, y, 290, 34 + lines.Count * 18), 8);
         ctx.FillRectangle(Hud.Cyan, new Rect(12, y + 6, 4, 22 + lines.Count * 18), 2);
         Text(ctx, "TEAM RADIO", 26, y + 7, 11, Hud.Cyan, true);
@@ -910,7 +934,10 @@ public sealed class RaceCanvas : Control
         return new Size(ft.Width, ft.Height);
     }
 
-    private static IBrush CompoundBrush(TyreCompound c) => c switch { TyreCompound.Soft => Hud.Red, TyreCompound.Hard => Hud.White, _ => Hud.Blue };
+    private static IBrush CompoundBrush(TyreCompound c) => c switch { TyreCompound.Soft => Hud.Red, TyreCompound.Hard => Hud.White, TyreCompound.Intermediate => Hud.Green, _ => Hud.Blue };
+    private static IBrush WeatherColour(WeatherStage stage) =>
+        stage >= WeatherStage.LightRain ? Hud.Blue : stage == WeatherStage.Sunny ? Hud.Yellow : Hud.White;
+
     private static string CompoundLetter(TyreCompound c) => Physics.CompoundName(c)[..1];
 
     private void DrawHud(DrawingContext ctx, double w, double h)
@@ -919,7 +946,7 @@ public sealed class RaceCanvas : Control
         var p = race.Player;
 
         // ---- Top-left: position / laps / times
-        ctx.FillRectangle(Hud.Panel, new Rect(12, 12, 250, 194), 8);
+        ctx.FillRectangle(Hud.Panel, new Rect(12, 12, 250, 252), 8);
         var pos = race.PositionOf(p);
         Text(ctx, "POS", 24, 20, 12, Hud.Grey, true);
         Text(ctx, $"{pos}/{race.Cars.Count}", 24, 34, 34, Hud.White, true);
@@ -962,13 +989,25 @@ public sealed class RaceCanvas : Control
         Text(ctx, double.IsNaN(record) ? "--" : MathUtil.FormatTime(record), 90, 150, 13, Hud.Purple, true);
         Text(ctx, race.Track.Definition.Name, 250, 150, 11, Hud.Grey, false, TextAlign.Right);
 
-        // Water on the track, and where it is going
+        // The weather, the water on the track, and where that is going
         var weather = race.Weather;
+        Text(ctx, "Weather", 24, 194, 13, Hud.Grey);
+        Text(ctx, Weather.StageName(weather.Stage), 90, 194, 13, WeatherColour(weather.Stage), true);
+        // The pit crew's forecast
+        for (var i = 0; i < Weather.ForecastMinutes.Length; i++)
+        {
+            var minutes = Weather.ForecastMinutes[i];
+            var stage = weather.Forecast(minutes * 60);
+            Text(ctx, $"in {minutes} min", 24 + i * 78, 217, 11, Hud.Grey);
+            Text(ctx, !weather.HasForecast ? "--" : stage == WeatherStage.Thunderstorm ? "STORM" : Weather.StageName(stage), 24 + i * 78, 232, 11,
+                weather.HasForecast ? WeatherColour(stage) : Hud.Grey, true);
+        }
+
         var wet = weather.Wetness;
         Text(ctx, "Track", 24, 172, 13, Hud.Grey);
         DrawBar(ctx, 90, 176, 60, wet, Hud.Blue);
         var trackText = wet <= 0 ? "DRY" : wet >= 1 ? "WET" : $"{wet * 100:0}% wet";
-        Text(ctx, trackText + (weather.Raining && wet < 1 ? " ▲" : !weather.Raining && wet > 0 ? " ▼" : ""), 250, 173, 12,
+        Text(ctx, trackText + (wet < weather.TargetWetness ? " ▲" : wet > weather.TargetWetness ? " ▼" : ""), 250, 173, 12,
             wet > 0 || weather.Raining ? Hud.Blue : Hud.White, true, TextAlign.Right);
 
         DrawSlowHud(ctx, w, h);

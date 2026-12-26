@@ -1,88 +1,196 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace ApexRush.Models;
 
 /// <summary>Track conditions chosen in the menu.</summary>
 public enum TrackConditions
 {
+    /// <summary>Sunny all the time.</summary>
     Dry,
+
+    /// <summary>Rain all the time.</summary>
     Wet,
 
-    /// <summary>Starts dry or wet, and changes at moments nobody knows.</summary>
+    /// <summary>The start and the list of changes are drawn by lot; only the forecast tells what is coming.</summary>
     Random,
 
-    /// <summary>The menu sets how it starts and how often it changes.</summary>
+    /// <summary>The start and the list of changes are set in the menu.</summary>
     Custom,
 
-    /// <summary>Starts dry; the driver starts and stops the rain with N.</summary>
+    /// <summary>Starts sunny; the driver makes the weather better or worse with 9 and 0.</summary>
     GodMode
 }
 
+/// <summary>The weather, from best to worst.</summary>
+public enum WeatherStage
+{
+    Sunny,
+    Cloudy,
+    LightRain,
+    Rain,
+    Thunderstorm
+}
+
+/// <summary>From this minute of the session on, this weather.</summary>
+public sealed record WeatherChange(double Minute, WeatherStage Stage);
+
 /// <summary>
-/// Rain, and how wet it makes the asphalt. The rain starts and stops at once; the track follows progressively. The wet
-/// takes grip from every tyre (<see cref="Physics.WetGripFactor"/>) and changes how warm it gets (<see cref="Car.TyreTemp"/>).
+/// The weather, and how wet it makes the asphalt. Every session has a starting weather and a list of
+/// changes (<see cref="Plan"/>). The weather changes at once; the track follows progressively, towards the wetness that belongs to the stage. The wet takes grip from every tyre
+/// (<see cref="Physics.WetGripFactor"/>) and changes how warm it gets (<see cref="Car.TyreTemp"/>).
 /// </summary>
 public sealed class Weather
 {
-    /// <summary>Time the rain needs to soak a dry track, and a soaked track to dry (s).</summary>
-    public const double SoakTime = 60, DryTime = 480;
+    /// <summary>
+    /// What a stage does to the track: the wetness it settles at, the time to get a dry track soaked (0 to 1) and the time
+    /// to get a soaked one dry (1 to 0), in seconds. The sun dries the track faster than clouds do; under rain it only
+    /// drains slowly to the level of that rain.
+    /// </summary>
+    private static (double Wetness, double SoakTime, double DryTime) Effect(WeatherStage stage) => stage switch
+    {
+        WeatherStage.Sunny => (0, 60, 480),
+        WeatherStage.Cloudy => (0, 60, 720),
+        WeatherStage.LightRain => (0.6, 150, 960),
+        WeatherStage.Rain => (0.9, 60, 960),
+        _ => (1, 30, 960)
+    };
 
     private readonly TrackConditions _conditions;
-    private readonly Random _rnd;
-    private readonly double _every; // custom: seconds between changes (0 = never)
-    private readonly double _sessionTime;
-    private double _nextChange = double.PositiveInfinity;
+    private int _next; // the first change in the plan still to come
+    private double _time;
 
     /// <param name="sessionTime">Expected length of the session (s): random changes are spread over it.</param>
     public Weather(RaceSettings settings, double sessionTime, Random rnd)
     {
         _conditions = settings.Conditions;
-        _rnd = rnd;
-        _sessionTime = sessionTime;
-        _every = settings.WeatherChangeMinutes * 60;
-        Raining = _conditions switch
+        Stage = _conditions switch
         {
-            TrackConditions.Wet => true,
-            TrackConditions.Random => rnd.NextDouble() < 0.4,
-            TrackConditions.Custom => settings.StartsWet,
-            _ => false
+            TrackConditions.Wet => WeatherStage.Rain,
+            TrackConditions.Random => RandomStart(rnd.NextDouble()),
+            TrackConditions.Custom => settings.StartWeather,
+            _ => WeatherStage.Sunny
         };
-        Wetness = Raining ? 1 : 0;
-        PlanChange(0);
+        Plan = _conditions switch
+        {
+            TrackConditions.Random => RandomPlan(Stage, sessionTime, rnd),
+            TrackConditions.Custom => settings.WeatherChanges.OrderBy(c => c.Minute).ToList(),
+            _ => []
+        };
+        Wetness = TargetWetness; // the track has had time to settle before the start
     }
 
-    public bool Raining { get; private set; }
+    /// <summary>The changes of this session, in order of time.</summary>
+    public IReadOnlyList<WeatherChange> Plan { get; }
+
+    public WeatherStage Stage { get; private set; }
+
+    public bool Raining => Stage >= WeatherStage.LightRain;
 
     /// <summary>Water on the asphalt: 0 dry, 1 soaked.</summary>
     public double Wetness { get; private set; }
 
-    /// <summary>The driver may change the weather (N).</summary>
-    public bool CanToggle => _conditions == TrackConditions.GodMode;
+    /// <summary>The wetness the track settles at if the weather stays like this.</summary>
+    public double TargetWetness => Effect(Stage).Wetness;
 
-    public void Toggle()
+    /// <summary>Time until the track has settled at <see cref="TargetWetness"/> (s).</summary>
+    public double TimeToSettle => Math.Abs(TargetWetness - Wetness) * FullChangeTime;
+
+    /// <summary>The driver may change the weather (9 / 0).</summary>
+    public bool CanChange => _conditions == TrackConditions.GodMode;
+
+    public static string StageName(WeatherStage stage) => stage switch
     {
-        if (CanToggle) Raining = !Raining;
+        WeatherStage.Sunny => "SUNNY",
+        WeatherStage.Cloudy => "CLOUDY",
+        WeatherStage.LightRain => "LIGHT RAIN",
+        WeatherStage.Rain => "RAIN",
+        _ => "THUNDERSTORM"
+    };
+
+    /// <summary>God mode: one stage better (-1) or worse (+1).</summary>
+    public void Change(int step)
+    {
+        if (CanChange) Stage = Step(step);
+    }
+
+    /// <summary>The pit crew has the forecast for these moments (minutes from now).</summary>
+    public static readonly int[] ForecastMinutes = [5, 10, 15];
+
+    /// <summary>In God mode the driver makes the weather: there is nothing to forecast.</summary>
+    public bool HasForecast => !CanChange;
+
+    /// <summary>The weather so many seconds from now, by the plan of the session (it always comes true).</summary>
+    public WeatherStage Forecast(double seconds)
+    {
+        var stage = Stage;
+        for (var i = _next; i < Plan.Count && Plan[i].Minute * 60 <= _time + seconds; i++) stage = Plan[i].Stage;
+        return stage;
+    }
+
+    /// <summary>Seconds until the next change in the plan (infinite: none).</summary>
+    public double NextChangeIn => _next < Plan.Count ? Math.Max(0, Plan[_next].Minute * 60 - _time) : double.PositiveInfinity;
+
+    /// <summary>The wetness after so many seconds, with the changes of the weather until then.</summary>
+    public double WetnessIn(double seconds)
+    {
+        var (wetness, stage, now) = (Wetness, Stage, _time);
+        for (var i = _next; i < Plan.Count && Plan[i].Minute * 60 <= _time + seconds; i++)
+        {
+            var at = Math.Max(now, Plan[i].Minute * 60);
+            wetness = Settle(wetness, stage, at - now);
+            (stage, now) = (Plan[i].Stage, at);
+        }
+
+        return Settle(wetness, stage, _time + seconds - now);
+    }
+
+    /// <summary>The wetness after this weather has worked on the track for so many seconds.</summary>
+    private static double Settle(double wetness, WeatherStage stage, double seconds)
+    {
+        var (target, soak, dry) = Effect(stage);
+        return MathUtil.MoveTowards(wetness, target, seconds / (target > wetness ? soak : dry));
     }
 
     public void Update(double time, double dt)
     {
-        if (time >= _nextChange)
-        {
-            Raining = !Raining;
-            PlanChange(time);
-        }
-
-        Wetness = MathUtil.MoveTowards(Wetness, Raining ? 1 : 0, dt / (Raining ? SoakTime : DryTime));
+        _time = time;
+        while (_next < Plan.Count && time >= Plan[_next].Minute * 60) Stage = Plan[_next++].Stage;
+        Wetness = Settle(Wetness, Stage, dt);
     }
 
-    private void PlanChange(double time)
+    private double FullChangeTime => TargetWetness > Wetness ? Effect(Stage).SoakTime : Effect(Stage).DryTime;
+
+    private WeatherStage Step(int step) => Step(Stage, step);
+
+    private static WeatherStage Step(WeatherStage stage, int step) =>
+        (WeatherStage)Math.Clamp((int)stage + step, (int)WeatherStage.Sunny, (int)WeatherStage.Thunderstorm);
+
+    /// <summary>It rains at the start in two sessions out of five.</summary>
+    private static WeatherStage RandomStart(double r) =>
+        r < 0.35 ? WeatherStage.Sunny
+        : r < 0.60 ? WeatherStage.Cloudy
+        : r < 0.77 ? WeatherStage.LightRain
+        : r < 0.93 ? WeatherStage.Rain
+        : WeatherStage.Thunderstorm;
+
+    /// <summary>
+    /// One stage better or worse each time, about three changes in a session: a single stage often makes little difference.
+    /// The list goes on well past the expected end, as practice and slow races last longer.
+    /// </summary>
+    private static List<WeatherChange> RandomPlan(WeatherStage stage, double sessionTime, Random rnd)
     {
-        _nextChange = _conditions switch
+        var plan = new List<WeatherChange>();
+        var time = 0.0;
+        while (true)
         {
-            // About three sessions in four see at least one change.
-            TrackConditions.Random => time + Math.Max(60, _sessionTime * (0.2 + 1.05 * _rnd.NextDouble())),
-            TrackConditions.Custom when _every > 0 => time + _every,
-            _ => double.PositiveInfinity
-        };
+            time += Math.Max(60, sessionTime * (0.1 + 0.4 * rnd.NextDouble()));
+            if (time > Math.Max(3 * sessionTime, 3 * 3600)) return plan;
+            stage = stage == WeatherStage.Sunny ? WeatherStage.Cloudy // at either end there is only one way to go
+                : stage == WeatherStage.Thunderstorm ? WeatherStage.Rain
+                : Step(stage, rnd.Next(2) == 0 ? -1 : 1);
+            plan.Add(new WeatherChange(time / 60, stage));
+        }
     }
 }

@@ -9,6 +9,9 @@ public enum TyreCompound
     Soft,
     Hard,
 
+    /// <summary>For light rain and a drying track: cold on a soaked track, too hot on a dry one.</summary>
+    Intermediate,
+
     /// <summary>Rain tyre: works on a wet track, overheats on a dry one.</summary>
     Wet
 }
@@ -443,9 +446,10 @@ public static class Physics
         return GearCount;
     }
 
-    public static double CompoundGrip(TyreCompound c) => c switch { TyreCompound.Soft => 1.0, TyreCompound.Hard => 0.925, _ => 0.87 };
-    public static double CompoundWear(TyreCompound c) => c switch { TyreCompound.Soft => 1.0 / 19000, TyreCompound.Hard => 1.0 / 46000, _ => 1.0 / 32000 };
-    public static string CompoundName(TyreCompound c) => c switch { TyreCompound.Soft => "SOFT", TyreCompound.Hard => "HARD", _ => "WET" };
+    public static double CompoundGrip(TyreCompound c) => c switch { TyreCompound.Soft => 1.0, TyreCompound.Hard => 0.925, TyreCompound.Intermediate => 0.96, _ => 0.87 };
+    public static double CompoundWear(TyreCompound c) => c switch { TyreCompound.Soft => 1.0 / 19000, TyreCompound.Hard => 1.0 / 46000, TyreCompound.Intermediate => 1.0 / 27000, _ => 1.0 / 32000 };
+    public static string CompoundName(TyreCompound c) => c switch { TyreCompound.Soft => "SOFT", TyreCompound.Hard => "HARD", TyreCompound.Intermediate => "INTER", _ => "WET" };
+    public static bool IsSlick(TyreCompound c) => c is TyreCompound.Soft or TyreCompound.Hard;
 
     /// <summary>How much grip is left for a given wear (0 = new, 1 = destroyed).</summary>
     public static double WearGripFactor(double wear) => 1 - 0.45 * Math.Pow(Math.Clamp(wear, 0, 1), 1.5);
@@ -484,6 +488,8 @@ public static class Physics
     public const double SlickWetHeat = 0.05;
     /// <summary>A wet tyre is made to run cool: on a dry track it makes this much more heat, and overheats.</summary>
     public const double WetTyreDryHeat = 1.6;
+    /// <summary>Intermediates are in between: heat on a dry track, and on a soaked one.</summary>
+    public const double InterDryHeat = 1.5, InterWetHeat = 0.15;
     /// <summary>Water thrown up by the wheels cools a hot tyre while it rolls without cornering, so mostly on the straights:
     /// °C/s for each degree above <see cref="TyreIdealMin"/>, on a soaked track. It never cools a tyre below that.</summary>
     public const double WaterCooling = 0.12;
@@ -491,8 +497,12 @@ public static class Physics
     public const double FrozenTyreGrip = 0.55;
 
     /// <summary>Heat a tyre makes on a track this wet (0..1), relative to a slick on a dry track.</summary>
-    public static double WetHeatFactor(TyreCompound c, double wetness) =>
-        c == TyreCompound.Wet ? WetTyreDryHeat + (1 - WetTyreDryHeat) * wetness : 1 + (SlickWetHeat - 1) * wetness;
+    public static double WetHeatFactor(TyreCompound c, double wetness) => c switch
+    {
+        TyreCompound.Wet => WetTyreDryHeat + (1 - WetTyreDryHeat) * wetness,
+        TyreCompound.Intermediate => InterDryHeat + (InterWetHeat - InterDryHeat) * wetness,
+        _ => 1 + (SlickWetHeat - 1) * wetness
+    };
 
     /// <summary>Grip left at a tyre temperature: 1 in the ideal window, about 0.86 fresh from the pits, much less when colder still.</summary>
     public static double TemperatureGripFactor(double temp) =>

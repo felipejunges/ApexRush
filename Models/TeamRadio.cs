@@ -40,13 +40,17 @@ public sealed class TeamRadio
     private double _newPlaceAt;
     private Car? _nearAhead, _nearBehind;
 
-    private bool _raining;
+    private WeatherStage _weather, _weatherSaid;
+    private double _weatherAt;
+    private WeatherStage _forecast; // for the first of Weather.ForecastMinutes
+    private bool _forecastSaid;
     private double _lapFuel = double.NaN; // tank at the start of the lap; NaN: this lap does not count (pits)
 
     public TeamRadio(Race race)
     {
         _race = race;
-        _raining = race.Weather.Raining;
+        _weather = _weatherSaid = race.Weather.Stage;
+        _forecast = race.Weather.Forecast(Weather.ForecastMinutes[0] * 60);
     }
 
     /// <summary>The last message sent (it stays readable after <see cref="IsTalking"/> ends).</summary>
@@ -137,24 +141,91 @@ public sealed class TeamRadio
         else if (p.Damage >= 0.25 && !p.PitRequested)
             Say(p.Damage >= 0.5 ? RadioLevel.Necessary : RadioLevel.Normal, "damage",
                 $"The car is damaged, about {p.Damage * Physics.DamageTopSpeedLoss * Physics.TopSpeed * 3.6:0} km/h down. Repairs take {p.Damage * Physics.FullRepairTime:0} s.", 90);
-        if (_race.Weather.Raining != _raining)
-        {
-            _raining = _race.Weather.Raining;
-            if (_raining) Say(RadioLevel.Necessary, "weather", $"It's raining. The track will be soaked in about a minute, and slick tyres will go cold.", 0, Kind.Urgent);
-            else Say(RadioLevel.Necessary, "weather", $"The rain has stopped. The track will dry in about two minutes, and wet tyres will overheat.", 0, Kind.Urgent);
-        }
+        WeatherNews();
+        ForecastNews();
         if (_race.WrongTyres(p) && !p.PitRequested && !p.Finished && (_race.IsOpenSession || LapsLeft(p) > 3))
-            Say(RadioLevel.Necessary, "wrongTyres", p.Compound == TyreCompound.Wet
-                ? (FormattableString)$"The track is dry enough for slicks. Box for new tyres."
-                : $"It's too wet for slicks. Box for wet tyres.", 60);
+            Say(RadioLevel.Necessary, "wrongTyres", _race.RainTyres switch
+            {
+                TyreCompound.Wet => (FormattableString)$"It's too wet for these tyres. Box for wets.",
+                TyreCompound.Intermediate when p.Compound == TyreCompound.Wet => $"The track is drying. Box for intermediates.",
+                TyreCompound.Intermediate => $"It's too wet for slicks. Box for intermediates.",
+                _ => $"The track is dry enough for slicks. Box for new tyres."
+            }, 60);
         else if (p.TyreTemp > Physics.TyreIdealMax + 5)
             Say(RadioLevel.Normal, "tyresHot", $"Your tyres are overheating. Ease off in the corners, and don't lock the brakes.", 60);
-        else if (p.TyreTemp < Physics.TyreIdealMin - 15 && !p.Finished && (p.Compound == TyreCompound.Wet || _race.Weather.Wetness < 0.2))
+        else if (p.TyreTemp < Physics.TyreIdealMin - 15 && !p.Finished && (_race.SuitsWeather(p.Compound) || _race.Weather.Wetness < 0.2))
             Say(RadioLevel.Normal, "tyresCold", $"Your tyres are cold. Brake early until they warm up.", 90);
         if (p.PitRequested) return; // already coming in
         if (p.TyreWear > 0.8) Say(RadioLevel.Necessary, "tyresGone", $"Your tyres are finished. Box as soon as you can.", 90);
         else if (p.TyreWear > 0.6) Say(RadioLevel.Normal, "tyres", $"Your tyres are going off. Brake earlier, and think about a stop.", 100);
     }
+
+    /// <summary>The weather changed. Said once it has stayed the same for a moment: God mode may skip through several stages.</summary>
+    private void WeatherNews()
+    {
+        var weather = _race.Weather;
+        if (weather.Stage != _weather) (_weather, _weatherAt) = (weather.Stage, _race.Time);
+        if (_weather == _weatherSaid || _race.Time - _weatherAt < 1.5) return;
+        var wasRaining = _weatherSaid >= WeatherStage.LightRain;
+        var wasStorm = _weatherSaid == WeatherStage.Thunderstorm;
+        _weatherSaid = _weather;
+        var minutes = Math.Max(1, Math.Round(weather.TimeToSettle / 60));
+        var drying = weather.Wetness < 0.05 || weather.NextChangeIn < weather.TimeToSettle ? "" : minutes <= 1 ? " The track will be dry in about a minute." : $" The track will be dry in about {minutes:0} minutes.";
+        var level = weather.Raining || wasRaining ? RadioLevel.Necessary : RadioLevel.Normal;
+        Say(level, "weather", _weather switch
+        {
+            WeatherStage.Sunny when wasRaining => $"The rain has stopped and the sun is out.{drying}",
+            WeatherStage.Sunny => $"The sun is coming out.{drying}",
+            WeatherStage.Cloudy when wasRaining => $"The rain has stopped, but it stays cloudy.{drying}",
+            WeatherStage.Cloudy => $"Clouds are moving in. No rain yet.{drying}",
+            WeatherStage.LightRain when wasRaining => $"The rain is easing off. If it stays like this, it will be a track for intermediates.",
+            WeatherStage.LightRain => $"Light rain. The track is getting damp, and it will suit intermediates.",
+            WeatherStage.Rain when wasStorm => $"The storm is over, but it's still raining. That's still for wet tyres.",
+            WeatherStage.Rain => $"It's raining. The track will be very wet in about a minute. That's for wet tyres.",
+            _ => (FormattableString)$"Thunderstorm! The track will be soaked in no time. You need wet tyres."
+        }, 0, Kind.Urgent);
+    }
+
+    /// <summary>The forecast: an overview soon after the start, then every change as soon as it is five minutes away.</summary>
+    private void ForecastNews()
+    {
+        var weather = _race.Weather;
+        if (!weather.HasForecast) return;
+        if (!_forecastSaid && _race.Time > 8)
+        {
+            _forecastSaid = true;
+            var parts = new List<string>();
+            var last = weather.Stage;
+            foreach (var m in Weather.ForecastMinutes)
+            {
+                var stage = weather.Forecast(m * 60);
+                if (stage != last) parts.Add($"{InWords(stage)} in {m} minutes");
+                last = stage;
+            }
+
+            if (parts.Count > 0) Say(RadioLevel.Normal, "forecast", $"The forecast: {string.Join(", ", parts)}.", 0);
+        }
+
+        var ahead = Weather.ForecastMinutes[0];
+        var next = weather.Forecast(ahead * 60);
+        if (next == _forecast) return;
+        var before = _forecast;
+        _forecast = next;
+        // Between sun and clouds nothing much changes for the driver.
+        var level = Math.Max((int)before, (int)next) >= (int)WeatherStage.LightRain ? RadioLevel.Necessary : RadioLevel.Everything;
+        Say(level, "forecast", before >= WeatherStage.LightRain && next < WeatherStage.LightRain
+            ? $"The rain should stop in about {ahead} minutes."
+            : (FormattableString)$"We expect {InWords(next)} in about {ahead} minutes.", 0);
+    }
+
+    private static string InWords(WeatherStage stage) => stage switch
+    {
+        WeatherStage.Sunny => "sunshine",
+        WeatherStage.Cloudy => "clouds",
+        WeatherStage.LightRain => "light rain",
+        WeatherStage.Rain => "rain",
+        _ => "a thunderstorm"
+    };
 
     private void SessionLap(Car p)
     {
@@ -419,7 +490,7 @@ public sealed class TeamRadio
         else
         {
             var tyres = p.KeepTyres ? "No tyres"
-                : p.NextCompound switch { TyreCompound.Soft => "Soft tyres", TyreCompound.Hard => "Hard tyres", _ => "Wet tyres" };
+                : p.NextCompound switch { TyreCompound.Soft => "Soft tyres", TyreCompound.Hard => "Hard tyres", TyreCompound.Intermediate => "Intermediates", _ => "Wet tyres" };
             var fuel = plan.AddsFuel ? F($"fuel to {plan.Target * 100:0}%") : "no fuel";
             Say(RadioLevel.Normal, "copy", $"Copy. {tyres}, {fuel}.", 5, Kind.Urgent);
         }

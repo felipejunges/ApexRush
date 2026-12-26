@@ -82,11 +82,11 @@ public sealed record RaceSettings
 
     public TrackConditions Conditions { get; init; } = TrackConditions.Dry;
 
-    /// <summary>Custom conditions: rain at the start?</summary>
-    public bool StartsWet { get; init; }
+    /// <summary>Custom conditions: the weather at the start.</summary>
+    public WeatherStage StartWeather { get; init; }
 
-    /// <summary>Custom conditions: the rain starts or stops every so many minutes (0 = never).</summary>
-    public int WeatherChangeMinutes { get; init; }
+    /// <summary>Custom conditions: when the weather changes, and to what (in any order).</summary>
+    public IReadOnlyList<WeatherChange> WeatherChanges { get; init; } = [];
 
     /// <summary>Show the corner braking guide (braking zone on the track, target speed badge). H toggles it in the race.</summary>
     public bool BrakingGuide { get; init; } = true;
@@ -138,7 +138,7 @@ public sealed class Race
             SessionType.Practice => 600,
             _ => settings.Mode == RaceMode.Time ? settings.Minutes * 60 : settings.Laps * Track.Length / settings.Track.RaceSpeed
         }, _rnd);
-        _wasRaining = Weather.Raining;
+        _lastWeather = Weather.Stage;
 
         // The field in grid order: from qualifying, or generated and ordered by the chosen start position.
         var field = settings.Field?.ToList() ?? OrderGrid(GenerateField(settings), settings.StartPosition);
@@ -162,7 +162,7 @@ public sealed class Race
                 car = new Car(e.Name, e.Color, false)
                 {
                     Ai = new AiDriver(settings.Difficulty, e.Seed),
-                    Compound = NeedWetTyres ? TyreCompound.Wet : _rnd.NextDouble() < 0.7 ? TyreCompound.Soft : TyreCompound.Hard
+                    Compound = RainTyres ?? (_rnd.NextDouble() < 0.7 ? TyreCompound.Soft : TyreCompound.Hard)
                 };
             }
 
@@ -261,7 +261,7 @@ public sealed class Race
         car.Pit = PitPhase.Garage;
         car.LapValid = false;
         if (car.Ai == null) return;
-        car.Compound = NeedWetTyres ? TyreCompound.Wet : TyreCompound.Soft;
+        car.Compound = RainTyres ?? TyreCompound.Soft;
         // Go out at random moments; in qualifying spread over the first half of the session.
         car.GarageUntil = Settings.Session == SessionType.Qualifying
             ? 3 + _rnd.NextDouble() * SessionLength * 0.45
@@ -284,7 +284,7 @@ public sealed class Race
 
         var quali = Settings.Session == SessionType.Qualifying;
         car.RunPlannedLaps = quali ? 1 + _rnd.Next(3) : 2 + _rnd.Next(5); // flying laps
-        car.FitNewTyres(NeedWetTyres ? TyreCompound.Wet : quali || _rnd.NextDouble() < 0.6 ? TyreCompound.Soft : TyreCompound.Hard);
+        car.FitNewTyres(RainTyres ?? (quali || _rnd.NextDouble() < 0.6 ? TyreCompound.Soft : TyreCompound.Hard));
         // Fuel for the out lap, the flying laps and the in lap, plus a margin (a bit more in practice).
         var runFuel = (car.RunPlannedLaps + 2.5) * Track.Length / FullTankRange * 0.95 + 0.02;
         car.Fuel = Math.Min(1, quali ? runFuel : runFuel * (1.1 + _rnd.NextDouble() * 0.2));
@@ -553,46 +553,83 @@ public sealed class Race
 
     public Weather Weather { get; }
 
-    /// <summary>The tyres to fit now: the track is soaked, or getting there.</summary>
-    public bool NeedWetTyres => Weather.Raining || Weather.Wetness > 0.7;
+    /// <summary>Track wetness at which intermediates become faster than slicks, and wet tyres faster than intermediates.</summary>
+    public const double InterWetness = 0.4, FullWetWetness = 0.75;
+
+    /// <summary>New tyres are chosen for the wetness this long from now (s), which the crew knows from the forecast: about the time to pit and get them warm.</summary>
+    private const double TyreOutlook = 90;
+
+    /// <summary>The tyres to fit now for the rain; null: slicks.</summary>
+    public TyreCompound? RainTyres => Weather.WetnessIn(TyreOutlook) switch
+    {
+        > FullWetWetness => TyreCompound.Wet,
+        > InterWetness => TyreCompound.Intermediate,
+        _ => null
+    };
+
+    /// <summary>These are the tyres to fit now (either slick on a dry track).</summary>
+    public bool SuitsWeather(TyreCompound c) => RainTyres is { } rain ? c == rain : Physics.IsSlick(c);
 
     /// <summary>
-    /// The car is on the wrong tyres for the weather, enough to be worth a stop. <paramref name="patience"/>: how much longer
-    /// than usual this driver waits for the track to change (wetness).
+    /// The car is on the wrong tyres for the weather, enough to be worth a stop: others will be better soon, and the track is
+    /// already close to where they take over. <paramref name="patience"/>: how much longer than usual this driver waits for the
+    /// track to change (wetness).
     /// </summary>
-    public bool WrongTyres(Car car, double patience = 0) => car.Compound == TyreCompound.Wet
-        ? !Weather.Raining && Weather.Wetness < 0.6 - patience
-        : Weather.Wetness > (Weather.Raining ? 0.4 + patience : 0.85);
+    public bool WrongTyres(Car car, double patience = 0)
+    {
+        if (SuitsWeather(car.Compound)) return false;
+        var wet = Weather.Wetness;
+        if (Weather.WetnessIn(TyreOutlook) > TooWetFor(car.Compound)) return wet > TooWetFor(car.Compound) - 0.1 + patience;
+        return wet < TooDryFor(car.Compound) - 0.05 - patience;
+    }
+
+    private static double TooWetFor(TyreCompound c) => c switch
+    {
+        TyreCompound.Wet => double.PositiveInfinity,
+        TyreCompound.Intermediate => FullWetWetness,
+        _ => InterWetness
+    };
+
+    private static double TooDryFor(TyreCompound c) => c switch
+    {
+        TyreCompound.Wet => FullWetWetness,
+        TyreCompound.Intermediate => InterWetness,
+        _ => double.NegativeInfinity
+    };
 
     /// <summary>The tyres the player starts on. With random weather the choice was made blind: the team fits what the start needs.</summary>
     private TyreCompound StartTyres(RaceSettings settings) =>
-        settings.Conditions != TrackConditions.Random || settings.StartCompound == TyreCompound.Wet == NeedWetTyres ? settings.StartCompound
-        : NeedWetTyres ? TyreCompound.Wet : TyreCompound.Soft;
+        settings.Conditions != TrackConditions.Random || SuitsWeather(settings.StartCompound) ? settings.StartCompound
+        : RainTyres ?? TyreCompound.Soft;
 
-    /// <summary>The plan for the player's next stop: wet tyres in the wet, otherwise the other slick.</summary>
-    private TyreCompound SuggestTyres(Car car) => NeedWetTyres ? TyreCompound.Wet
-        : car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft;
+    /// <summary>The plan for the player's next stop: rain tyres in the wet, otherwise the other slick.</summary>
+    private TyreCompound SuggestTyres(Car car) => RainTyres ?? (car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft);
 
-    /// <summary>N in "God mode": the rain starts or stops.</summary>
-    public void ToggleRain()
+    /// <summary>9 / 0 in "God mode": the weather gets one stage better (-1) or worse (+1).</summary>
+    public void ChangeWeather(int step)
     {
-        if (!Paused && State != RaceState.Countdown) Weather.Toggle();
+        if (!Paused && State != RaceState.Countdown) Weather.Change(step);
     }
 
     private void UpdateWeather(double dt)
     {
         Weather.Update(Time, dt);
         foreach (var car in Cars) car.TrackWetness = Weather.Wetness;
-        if (Weather.Raining != _wasRaining)
-            Message(Weather.Raining ? "RAIN - the track is getting wet" : "THE RAIN HAS STOPPED - the track is drying", Color.FromRgb(120, 190, 255), 4);
-        _wasRaining = Weather.Raining;
+        if (Weather.Stage != _lastWeather)
+        {
+            var track = Weather.TargetWetness > Weather.Wetness ? " - the track is getting wetter"
+                : Weather.TargetWetness < Weather.Wetness ? " - the track is drying" : "";
+            Message(Weather.StageName(Weather.Stage) + track, Color.FromRgb(120, 190, 255), 4);
+            _lastWeather = Weather.Stage;
+        }
+
         var p = Player;
-        if (!p.NextTyresChosen && p.Pit != PitPhase.Service && (p.NextCompound == TyreCompound.Wet) != NeedWetTyres) p.NextCompound = SuggestTyres(p);
+        if (!p.NextTyresChosen && p.Pit != PitPhase.Service && !SuitsWeather(p.NextCompound)) p.NextCompound = SuggestTyres(p);
     }
 
-    private bool _wasRaining;
+    private WeatherStage _lastWeather;
 
-    /// <summary>Tyres for the player's next stop: hard, soft, wet, none (keep these). Fixed once the crew is at work.</summary>
+    /// <summary>Tyres for the player's next stop: hard, soft, intermediate, wet, none (keep these). Fixed once the crew is at work.</summary>
     public void ToggleNextTyres()
     {
         var p = Player;
@@ -600,7 +637,8 @@ public sealed class Race
         p.NextTyresChosen = true;
         if (p.KeepTyres) (p.KeepTyres, p.NextCompound) = (false, TyreCompound.Hard);
         else if (p.NextCompound == TyreCompound.Hard) p.NextCompound = TyreCompound.Soft;
-        else if (p.NextCompound == TyreCompound.Soft) p.NextCompound = TyreCompound.Wet;
+        else if (p.NextCompound == TyreCompound.Soft) p.NextCompound = TyreCompound.Intermediate;
+        else if (p.NextCompound == TyreCompound.Intermediate) p.NextCompound = TyreCompound.Wet;
         else p.KeepTyres = true;
     }
 
@@ -1261,8 +1299,7 @@ public sealed class Race
             car.PitRefuelTarget = Math.Clamp(remaining / FullTankRange * 1.08 + 0.03, car.Fuel, 1);
             car.PitChangeTyres = true;
             // The weather may have changed since the stop was planned.
-            if (NeedWetTyres) car.NextCompound = TyreCompound.Wet;
-            else if (car.NextCompound == TyreCompound.Wet) car.NextCompound = SlicksFor(car, remaining);
+            if (!SuitsWeather(car.NextCompound)) car.NextCompound = TyresFor(car, remaining);
         }
         car.PitFitWheel = car.HasLostWheel;
         car.PitDamage = car.Damage;
@@ -1290,6 +1327,9 @@ public sealed class Race
     /// <summary>Hard tyres for long remaining stints, softs for a short sprint to the end (computer drivers).</summary>
     public static TyreCompound SlicksFor(Car car, double remaining) =>
         remaining > 0.7 / (Physics.CompoundWear(TyreCompound.Soft) * car.ConsumptionRate * 1.4) ? TyreCompound.Hard : TyreCompound.Soft;
+
+    /// <summary>What a computer driver fits now: tyres for the rain, or the slicks for the distance left.</summary>
+    public TyreCompound TyresFor(Car car, double remaining) => RainTyres ?? SlicksFor(car, remaining);
 
     private static string ServicePlanText(Car car)
     {
@@ -1349,7 +1389,7 @@ public sealed class Race
         if (car.IsPlayer)
         {
             Message($"Stationary {car.PitDuration:0.0}s - go go go! Follow the lane to the exit", Color.FromRgb(255, 220, 80));
-            // A new plan for the next stop: the other compound (wet tyres in the wet), fuel automatic.
+            // A new plan for the next stop: the other compound (rain tyres in the wet), fuel automatic.
             car.NextCompound = SuggestTyres(car);
             car.NextTyresChosen = false;
             car.KeepTyres = false;
