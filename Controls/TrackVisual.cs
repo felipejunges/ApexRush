@@ -13,34 +13,36 @@ public sealed class TrackVisual
     private readonly Track _track;
     // Cut into pieces, so that only those in view are drawn.
     private const int PieceLength = 40; // track samples
-    private readonly List<Piece> _road = new();
-    private readonly List<Piece> _kerbRed = new();
-    private readonly List<Piece> _kerbWhite = new();
-    private readonly List<Piece> _walls = new();
-    private readonly List<Piece> _wallShadows = new();
+    private readonly RibbonMesh _verge = new();
+    private readonly RibbonMesh _runOff = new();
+    private readonly RibbonMesh _edge = new();
+    private readonly RibbonMesh _asphalt = new();
+    private readonly RibbonMesh _kerbRed = new();
+    private readonly RibbonMesh _kerbWhite = new();
+    private readonly RibbonMesh _walls = new();
+    private readonly RibbonMesh _wallShadows = new();
+    private readonly RibbonMesh _pitEdge = new();
+    private readonly RibbonMesh _pitRoad = new();
     private Geometry? _playerBox;
     private int _playerBoxIndex = -1;
     private readonly Geometry _checkerBlack;
     private readonly Geometry _checkerWhite;
-    private readonly Geometry _pitLane;
     private readonly Geometry _gridMarks;
     private readonly Geometry _pitBoxes;
     private readonly Geometry _pitWall;
     private readonly Geometry _pitEntryLine;
-    private readonly IPen _wallPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(196, 198, 204)), 1.0, lineCap: PenLineCap.Flat);
-    private readonly IPen _wallShadowPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(90, 0, 0, 0)), 1.6, lineCap: PenLineCap.Flat);
     private readonly IPen _pitWallPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(200, 200, 205)), 1.2);
     private readonly IPen _pitEntryPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.6);
     private readonly IPen _playerBoxPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.5);
-    private readonly IBrush _kerbRedBrush = new ImmutableSolidColorBrush(Color.FromRgb(210, 30, 30));
     private readonly IBrush _chevronBrush = new ImmutableSolidColorBrush(Color.FromRgb(70, 230, 110));
 
-    private readonly IPen _vergePen;
-    private readonly IPen _edgePen;
-    private readonly IPen _asphaltPen;
-    private readonly IPen _runOffPen;
-    private readonly IPen _pitLanePen;
-    private readonly IPen _pitEdgePen;
+    private readonly Color _vergeColor;
+    private static readonly Color RunOffColor = Color.FromRgb(150, 138, 112);
+    private static readonly Color AsphaltColor = Color.FromRgb(62, 63, 70);
+    private static readonly Color PitLaneColor = Color.FromRgb(78, 79, 86);
+    private static readonly Color WallColor = Color.FromRgb(196, 198, 204);
+    private static readonly Color WallShadowColor = Color.FromArgb(90, 0, 0, 0);
+    private static readonly Color KerbRedColor = Color.FromRgb(210, 30, 30);
     private readonly IPen _markPen = new ImmutablePen(Brushes.White, 0.3);
     private readonly IPen _drsPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(80, 210, 255)), 1.0);
     private readonly IPen _drsEdgePen;
@@ -63,57 +65,39 @@ public sealed class TrackVisual
         _sceneryLight = new ImmutableSolidColorBrush(Shade(def.SceneryColor, 1.35));
 
         var w = track.Width;
-        _vergePen = new ImmutablePen(new ImmutableSolidColorBrush(Shade(def.GrassColor, 0.82)), w + 9, lineJoin: PenLineJoin.Round);
-        _runOffPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(150, 138, 112)), w + 2 * Physics.RunOffWidth,
-            lineJoin: PenLineJoin.Round);
-        _edgePen = new ImmutablePen(Brushes.White, w + 1.0, lineJoin: PenLineJoin.Round);
-        _asphaltPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(62, 63, 70)), w, lineJoin: PenLineJoin.Round);
-        _pitLanePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(78, 79, 86)), 8, lineJoin: PenLineJoin.Round, lineCap: PenLineCap.Round);
-        _pitEdgePen = new ImmutablePen(Brushes.White, 8.8, lineJoin: PenLineJoin.Round, lineCap: PenLineCap.Round);
+        _vergeColor = Shade(def.GrassColor, 0.82);
         _drsEdgePen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(150, 80, 210, 255)), 0.6, new ImmutableDashStyle([3, 3], 0));
 
         CentreLine = Polyline(i => track.Points[i], track.Count, true);
         DrsLine = Polyline(i => track.PointAt(track.DrsZoneStart + i * 4), (int)(track.DrsZoneLength / 4), false);
 
-        // The road, each piece overlapping the next so that no seam shows.
-        var reach = w / 2 + Math.Max(4.5, Physics.RunOffWidth) + 1; // half the widest pen
+        // The road: layers on top of each other, each piece ending exactly where the next one starts.
         for (var from = 0; from < track.Count; from += PieceLength)
         {
-            var first = from;
-            AddPiece(_road, Polyline(i => track.Points[(first + i) % track.Count], Math.Min(PieceLength, track.Count - from) + 2, false), reach);
+            var sections = Math.Min(PieceLength, track.Count - from) + 1;
+            foreach (var (mesh, half) in new[] { (_verge, w / 2 + 4.5), (_runOff, w / 2 + Physics.RunOffWidth), (_edge, w / 2 + 0.5), (_asphalt, w / 2) })
+                mesh.Add(Strip(from, sections, -half, half));
         }
 
-        // Kerbs on both edges wherever the track bends.
+        // Kerbs on both edges wherever the track bends: red stripes on a white strip.
         const int seg = 2; // samples per stripe (4 m)
         for (var from = 0; from < track.Count; from += PieceLength)
         {
-            var redGeo = new StreamGeometry();
-            var whiteGeo = new StreamGeometry();
-            var any = false;
-            using (var red = redGeo.Open())
-            using (var white = whiteGeo.Open())
+            var red = new List<(Vec2, Vec2)[]>();
+            var white = new List<(Vec2, Vec2)[]>();
+            for (var i = from; i < Math.Min(from + PieceLength, track.Count); i += seg)
             {
-                for (var i = from; i < Math.Min(from + PieceLength, track.Count); i += seg)
+                if (Math.Abs(track.Curvature[i]) < 1.0 / 220) continue;
+                foreach (var side in new[] { -1.0, 1.0 })
                 {
-                    if (Math.Abs(track.Curvature[i]) < 1.0 / 220) continue;
-                    any = true;
-                    var target = (i / seg) % 2 == 0 ? red : white;
-                    foreach (var side in new[] { -1.0, 1.0 })
-                    {
-                        var hw = track.HalfWidth;
-                        var a = track.Points[i] + track.Normals[i] * (side * (hw - 0.6));
-                        var b = track.Points[i] + track.Normals[i] * (side * (hw + 0.6));
-                        var j = (i + seg) % track.Count;
-                        var c = track.Points[j] + track.Normals[j] * (side * (hw + 0.6));
-                        var d = track.Points[j] + track.Normals[j] * (side * (hw - 0.6));
-                        Quad(target, a, b, c, d);
-                    }
+                    var stripe = Strip(i, seg + 1, side * track.HalfWidth - 0.6, side * track.HalfWidth + 0.6);
+                    white.Add(stripe);
+                    if (i / seg % 2 == 0) red.Add(stripe);
                 }
             }
 
-            if (!any) continue;
-            AddPiece(_kerbRed, redGeo, 1);
-            AddPiece(_kerbWhite, whiteGeo, 1);
+            _kerbRed.Add(red);
+            _kerbWhite.Add(white);
         }
 
         // Start/finish chequered line.
@@ -139,7 +123,8 @@ public sealed class TrackVisual
         var off = track.PitOffset;
         var pts = new List<Vec2>();
         for (var s = track.PitEntryS; s <= track.PitExitS; s += 2) pts.Add(track.PointAt(s, track.PitRoadLateral(s, off)));
-        _pitLane = Polyline(i => pts[i], pts.Count, false);
+        AddLine(_pitEdge, pts, 8.8, true);
+        AddLine(_pitRoad, pts, 8, true);
 
         // Pit wall between the track and the pit lane.
         var wallLat = sign * (track.HalfWidth + 3.6);
@@ -209,31 +194,56 @@ public sealed class TrackVisual
         }
     }
 
-    /// <summary>Part of the track that is only drawn when its bounds (pen width included) are in view.</summary>
-    private readonly record struct Piece(Geometry Geometry, Rect Bounds);
-
-    private static void AddPiece(List<Piece> pieces, Geometry geometry, double reach) =>
-        pieces.Add(new Piece(geometry, geometry.Bounds.Inflate(reach)));
-
-    private static void DrawPieces(DrawingContext ctx, Rect view, List<Piece> pieces, IBrush? brush, IPen? pen)
+    /// <summary>Cross-sections of the track from sample <paramref name="from"/>, between two distances from the centre line.</summary>
+    private (Vec2 Left, Vec2 Right)[] Strip(int from, int sections, double left, double right)
     {
-        foreach (var piece in pieces)
-            if (piece.Bounds.Intersects(view)) ctx.DrawGeometry(brush, pen, piece.Geometry);
+        var strip = new (Vec2, Vec2)[sections];
+        for (var k = 0; k < sections; k++)
+        {
+            var i = (from + k) % _track.Count;
+            strip[k] = (_track.Points[i] + _track.Normals[i] * left, _track.Points[i] + _track.Normals[i] * right);
+        }
+
+        return strip;
     }
 
-    /// <summary>
-    /// Cuts one run of wall into pieces. The wall pieces overlap by a sample so that no seam shows; the shadows are
-    /// see-through and only touch, because an overlap would be darker.
-    /// </summary>
+    /// <summary>A line of the given width through the points, with flat or round ends, cut into pieces that end exactly where the next one starts.</summary>
+    private static void AddLine(RibbonMesh mesh, List<Vec2> points, double width, bool round = false)
+    {
+        var sections = new (Vec2, Vec2)[points.Count];
+        for (var i = 0; i < points.Count; i++)
+        {
+            var side = (points[Math.Min(i + 1, points.Count - 1)] - points[Math.Max(i - 1, 0)]).Normalized().Perp * (width / 2);
+            sections[i] = (points[i] - side, points[i] + side);
+        }
+
+        for (var from = 0; from < points.Count - 1; from += PieceLength)
+            mesh.Add(sections[from..Math.Min(from + PieceLength + 1, points.Count)]);
+        if (!round || points.Count < 2) return;
+        mesh.Add(RoundEnd(points[0], (points[0] - points[1]).Normalized(), width / 2));
+        mesh.Add(RoundEnd(points[^1], (points[^1] - points[^2]).Normalized(), width / 2));
+    }
+
+    /// <summary>Half a disc at the end of a line, on the side of <paramref name="outward"/>.</summary>
+    private static (Vec2, Vec2)[] RoundEnd(Vec2 centre, Vec2 outward, double radius)
+    {
+        var sections = new (Vec2, Vec2)[13];
+        for (var i = 0; i < sections.Length; i++)
+        {
+            var angle = Math.PI / 2 * Math.Min(i / 12.0, 0.995); // not quite to the tip: a section needs a width
+            var middle = centre + outward * (radius * Math.Sin(angle));
+            var side = outward.Perp * (radius * Math.Cos(angle));
+            sections[i] = (middle - side, middle + side);
+        }
+
+        return sections;
+    }
+
+    /// <summary>One run of a barrier, and its shadow.</summary>
     private void AddWall(List<Vec2> run)
     {
-        for (var from = 0; from < run.Count - 1; from += PieceLength)
-        {
-            var first = from;
-            var last = Math.Min(from + PieceLength, run.Count - 1);
-            AddPiece(_wallShadows, Polyline(i => run[first + i], last - first + 1, false), 3);
-            AddPiece(_walls, Polyline(i => run[first + i], Math.Min(last + 1, run.Count - 1) - first + 1, false), 2);
-        }
+        AddLine(_wallShadows, run, 1.6);
+        AddLine(_walls, run, 1.0);
     }
 
     private static Color Shade(Color c, double f) =>
@@ -270,11 +280,8 @@ public sealed class TrackVisual
     public void DrawTrack(DrawingContext ctx, Rect view, int playerBox)
     {
         var tr = _track;
-        DrawPieces(ctx, view, _road, null, _vergePen);
-        DrawPieces(ctx, view, _road, null, _runOffPen); // under the pit road, so its junctions stay clean
-        ctx.DrawGeometry(null, _pitEdgePen, _pitLane);
-        ctx.DrawGeometry(null, _pitLanePen, _pitLane);
-        if (Wetness > 0) ctx.DrawGeometry(null, new ImmutablePen(WaterBrush(Wetness), 8, lineJoin: PenLineJoin.Round, lineCap: PenLineCap.Round), _pitLane);
+        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_verge, _vergeColor).Add(_runOff, RunOffColor) // under the pit road, so its junctions stay clean
+            .Add(_pitEdge, Colors.White).Add(_pitRoad, Wet(PitLaneColor)));
         ctx.DrawGeometry(null, _markPen, _pitBoxes);
         ctx.DrawGeometry(null, _pitWallPen, _pitWall);
 
@@ -296,19 +303,17 @@ public sealed class TrackVisual
         }
 
         ctx.DrawGeometry(null, _playerBoxPen, _playerBox);
-        DrawPieces(ctx, view, _road, null, _edgePen);
-        DrawPieces(ctx, view, _road, null, _asphaltPen);
-        DrawWater(ctx, view);
-        DrawPieces(ctx, view, _kerbWhite, Brushes.White, null);
-        DrawPieces(ctx, view, _kerbRed, _kerbRedBrush, null);
+        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_edge, Colors.White).Add(_asphalt, Wet(AsphaltColor)));
+        DrawPuddles(ctx, view);
+        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_kerbWhite, Colors.White).Add(_kerbRed, KerbRedColor));
         ctx.DrawGeometry(Brushes.White, null, _checkerWhite);
         ctx.DrawGeometry(Brushes.Black, null, _checkerBlack);
         ctx.DrawGeometry(null, _markPen, _gridMarks);
         ctx.DrawGeometry(null, _pitEntryPen, _pitEntryLine);
-        if (_walls.Count > 0)
+        if (tr.HasWalls)
         {
-            using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) DrawPieces(ctx, view, _wallShadows, null, _wallShadowPen);
-            DrawPieces(ctx, view, _walls, null, _wallPen);
+            using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_wallShadows, WallShadowColor));
+            ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_walls, WallColor));
         }
 
         DrawJunction(ctx);
@@ -339,22 +344,24 @@ public sealed class TrackVisual
     /// <summary>Water on the asphalt, 0..1: it gets darker, and puddles shine once it is well wet.</summary>
     public double Wetness { get; set; }
 
+    /// <summary>Pixels per metre, for the width of the soft edges.</summary>
+    public double Zoom { get; set; } = 6;
+
     private static readonly IBrush PuddleBrush = new ImmutableSolidColorBrush(Color.FromRgb(150, 185, 225));
     private readonly List<(Vec2 Position, double Angle, double Length, double Width)> _puddles = new();
 
     private static ImmutableSolidColorBrush WaterBrush(double wetness) => new ImmutableSolidColorBrush(Color.FromArgb((byte)(165 * wetness), 14, 22, 42));
 
-    /// <summary>
-    /// The road pieces overlap a little, and a see-through layer would show darker seams there: the wet asphalt is painted
-    /// solid, in the colour in between.
-    /// </summary>
-    private void DrawWater(DrawingContext ctx, Rect view)
+    /// <summary>The colour of asphalt with the water on it.</summary>
+    private Color Wet(Color dry)
     {
-        if (Wetness <= 0) return;
         var a = 165 / 255.0 * Wetness;
-        var colour = Color.FromRgb((byte)(62 + (14 - 62) * a), (byte)(63 + (22 - 63) * a), (byte)(70 + (42 - 70) * a));
-        DrawPieces(ctx, view, _road, null, new ImmutablePen(new ImmutableSolidColorBrush(colour), _track.Width, lineJoin: PenLineJoin.Round));
+        static byte Mix(byte dry, byte wet, double a) => (byte)(dry + (wet - dry) * a);
+        return Color.FromRgb(Mix(dry.R, 14, a), Mix(dry.G, 22, a), Mix(dry.B, 42, a));
+    }
 
+    private void DrawPuddles(DrawingContext ctx, Rect view)
+    {
         var shine = Math.Clamp((Wetness - 0.35) / 0.65, 0, 1);
         if (shine <= 0) return;
         if (_puddles.Count == 0)

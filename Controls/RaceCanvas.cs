@@ -51,6 +51,9 @@ public sealed class RaceCanvas : Control
     {
         Focusable = true;
         ClipToBounds = true;
+        _slowHud = new SlowHud(this) { IsHitTestVisible = false };
+        LogicalChildren.Add(_slowHud);
+        VisualChildren.Add(_slowHud);
     }
 
     public Race? Race
@@ -60,7 +63,7 @@ public sealed class RaceCanvas : Control
         {
             _race = value;
             _visual = value != null ? new TrackVisual(value.Track) : null;
-            _slowHud = null;
+            _hudAge = SlowHudInterval; // draw it at once
             if (value != null) _showCornerHints = value.Settings.BrakingGuide;
             if (value != null) _camera = value.Player.Position;
             InvalidateVisual();
@@ -116,6 +119,13 @@ public sealed class RaceCanvas : Control
                 _audio.Race = _race;
                 _audio.Update(_camera, dt);
             }
+        }
+
+        _slowHud.IsVisible = !OverlayShown;
+        if (_hudAge >= SlowHudInterval)
+        {
+            _hudAge = 0;
+            _slowHud.InvalidateVisual();
         }
 
         InvalidateVisual();
@@ -302,6 +312,7 @@ public sealed class RaceCanvas : Control
         var world = Matrix.CreateTranslation(-_camera.X, -_camera.Y) * Matrix.CreateScale(_zoom, _zoom) *
                     Matrix.CreateTranslation(w / 2, h / 2);
         _visual.Wetness = _race.Weather.Wetness;
+        _visual.Zoom = _zoom;
         var halfViewW = w / 2 / _zoom + 20;
         var halfViewH = h / 2 / _zoom + 20;
         var view = new Rect(_camera.X - halfViewW, _camera.Y - halfViewH, halfViewW * 2, halfViewH * 2);
@@ -668,6 +679,7 @@ public sealed class RaceCanvas : Control
 
     private void DrawSkidMarks(DrawingContext ctx, Rect view)
     {
+        view = view.Deflate(14); // there can be thousands: only what is really on the screen (the view has a 20 m margin)
         foreach (var car in _race!.Cars)
         {
             foreach (var m in car.SkidMarks)
@@ -992,7 +1004,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, double.IsNaN(record) ? "--" : MathUtil.FormatTime(record), 90, 150, 13, Hud.Purple, true);
         Text(ctx, race.Track.Definition.Name, 250, 150, 11, Hud.Grey, false, TextAlign.Right);
 
-        DrawSlowHud(ctx, w, h);
+        if (!_slowHud.IsVisible) DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
         if (_tyreWorkView is TyreWorkView.Both or TyreWorkView.Window) DrawTyreWork(ctx, w, h);
         DrawGhostDelta(ctx);
@@ -1010,7 +1022,7 @@ public sealed class RaceCanvas : Control
         }
         else if (race.Skipping) DrawSkipping(ctx, w, h);
         else if (race.Paused) DrawPause(ctx, w, h);
-        else if (race.State == RaceState.Finished && race.Time - race.PlayerFinishedAt >= Race.ResultsDelay)
+        else if (ResultsShown(race))
         {
             if (race.Settings.Session == SessionType.Qualifying) DrawQualifyingResults(ctx, w, h);
             else DrawResults(ctx, w, h);
@@ -1018,33 +1030,29 @@ public sealed class RaceCanvas : Control
     }
 
     private const double SlowHudInterval = 1.0 / 15;
-    private DrawingGroup? _slowHud;
-    private Size _slowHudSize;
-    private double _hudAge; // seconds since the slow part was recorded
+    private readonly SlowHud _slowHud;
+    private double _hudAge; // seconds since the slow part was drawn
 
-    /// <summary>Standings and minimap: recorded 15 times a second and replayed in the frames between.</summary>
-    private void DrawSlowHud(DrawingContext ctx, double w, double h)
+    /// <summary>
+    /// Standings and minimap: a layer of its own, drawn again only 15 times a second. (Recording them in a DrawingGroup made so
+    /// many objects that the garbage collector stopped the game for a few ms, several times a second.)
+    /// </summary>
+    private sealed class SlowHud(RaceCanvas owner) : Control
     {
-        var size = new Size(w, h);
-        if (_slowHud == null || _hudAge >= SlowHudInterval || _slowHudSize != size)
-        {
-            _slowHud = new DrawingGroup();
-            using (var g = _slowHud.Open())
-            {
-                DrawStandings(g, w, h);
-                DrawMinimap(g, w, h);
-            }
-
-            _slowHudSize = size;
-            _hudAge = 0;
-        }
-
-        _slowHud.Draw(ctx);
+        public override void Render(DrawingContext ctx) => owner.DrawSlowHud(ctx, Bounds.Width, Bounds.Height);
     }
 
-    /// <summary>For the recorded part of the HUD: a DrawingGroup drops the corner radius of FillRectangle.</summary>
-    private static void FillRounded(DrawingContext ctx, IBrush brush, Rect rect, double radius) =>
-        ctx.DrawGeometry(brush, null, new RectangleGeometry(rect, radius, radius));
+    /// <summary>A panel over the whole screen: the slow part is then drawn below it by the canvas, its own layer would be on top.</summary>
+    private bool OverlayShown => _race is { } race && (_showGuide || race.Skipping || race.Paused || ResultsShown(race));
+
+    private static bool ResultsShown(Race race) => race.State == RaceState.Finished && race.Time - race.PlayerFinishedAt >= Race.ResultsDelay;
+
+    private void DrawSlowHud(DrawingContext ctx, double w, double h)
+    {
+        if (_race == null) return;
+        DrawStandings(ctx, w, h);
+        DrawMinimap(ctx, w, h);
+    }
 
     private void DrawStandings(DrawingContext ctx, double w, double h)
     {
@@ -1054,7 +1062,7 @@ public sealed class RaceCanvas : Control
         var rows = race.Standings.Count;
         // Big fields: tighter rows, so the list ends above the minimap and the weather at the bottom right.
         var rowH = Math.Clamp((h - MinimapSize - WeatherStripHeight - 24 - 12 - 30 - 12) / Math.Max(1, rows), 15, 22);
-        FillRounded(ctx, Hud.Panel, new Rect(x, 12, width, 30 + rows * rowH), 8);
+        ctx.FillRectangle(Hud.Panel, new Rect(x, 12, width, 30 + rows * rowH), 8);
         if (race.IsOpenSession)
         {
             DrawSessionTimes(ctx, x, width, rowH);
@@ -1069,7 +1077,7 @@ public sealed class RaceCanvas : Control
         {
             var c = race.Standings[i];
             var y = 40 + i * rowH;
-            if (c.IsPlayer) FillRounded(ctx, Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
+            if (c.IsPlayer) ctx.FillRectangle(Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
             Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
@@ -1099,7 +1107,7 @@ public sealed class RaceCanvas : Control
         {
             var c = race.Standings[i];
             var y = 40 + i * rowH;
-            if (c.IsPlayer) FillRounded(ctx, Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
+            if (c.IsPlayer) ctx.FillRectangle(Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
             Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
@@ -1360,7 +1368,7 @@ public sealed class RaceCanvas : Control
         const double size = MinimapSize;
         var x = w - size - 12;
         var y = h - size - WeatherStripHeight - 12;
-        FillRounded(ctx, Hud.Panel, new Rect(x, y, size, size + WeatherStripHeight), 8);
+        ctx.FillRectangle(Hud.Panel, new Rect(x, y, size, size + WeatherStripHeight), 8);
         DrawWeather(ctx, x, y + size);
         var t = race.Track;
         var spanX = t.MaxX - t.MinX;
