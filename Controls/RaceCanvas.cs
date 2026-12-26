@@ -25,6 +25,7 @@ public sealed class RaceCanvas : Control
     private double _userZoom = 1.0;
     private readonly HashSet<Key> _keys = new();
     private bool _showCornerHints = true;
+    private bool _showTyreWork;
     private bool _debug;
     private Audio.CarAudio? _audio;
     private bool _showGuide;
@@ -211,6 +212,9 @@ public sealed class RaceCanvas : Control
                 break;
             case Key.H:
                 _showCornerHints = !_showCornerHints;
+                break;
+            case Key.Y when !repeat:
+                _showTyreWork = !_showTyreWork;
                 break;
             case Key.V when !repeat:
                 var rec = _race.Ghost;
@@ -709,7 +713,6 @@ public sealed class RaceCanvas : Control
         ctx.DrawEllipse(RearLightHalo, null, c, 0.75, 0.75);
         ctx.DrawEllipse(RearLightCore, null, c, 0.32, 0.32);
     }
-    private static readonly IPen PlayerRingPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(200, 255, 230, 0)), 0.35);
     private static readonly IPen BodyOutline = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(160, 0, 0, 0)), 0.15);
 
     private static readonly IBrush BlueFlagBrush = new ImmutableSolidColorBrush(Color.FromRgb(60, 140, 255));
@@ -783,9 +786,6 @@ public sealed class RaceCanvas : Control
             ctx.DrawEllipse(car.IsPlayer ? HelmetBrush : body, null, new Point(-0.2, 0), 0.28, 0.28);
             DrawRearLight(ctx, car); // on top, so the wing doesn't hide it
         }
-
-        if (car.IsPlayer)
-            ctx.DrawEllipse(null, PlayerRingPen, P(car.Position), 3.6, 3.6);
     }
 
     private static readonly IBrush GhostBrush = new ImmutableSolidColorBrush(Color.FromRgb(170, 225, 255));
@@ -989,6 +989,7 @@ public sealed class RaceCanvas : Control
 
         DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
+        if (_showTyreWork) DrawTyreWork(ctx, w, h);
         DrawGhostDelta(ctx);
         DrawRadio(ctx);
         DrawLightsAndMessages(ctx, w, h);
@@ -1252,6 +1253,49 @@ public sealed class RaceCanvas : Control
         Text(ctx, "To finish:", 24, y, 12, Hud.Grey);
         Text(ctx, double.IsNaN(need) ? "-" : $"need {need * 100:0}%", 130, y, 12, double.IsNaN(need) ? Hud.Grey : p.Fuel >= need ? Hud.Green : Hud.Yellow, true);
         Text(ctx, $"now ~{p.Fuel / perLap:0.0} laps", 290, y, 11, p.Fuel <= 0 ? Hud.Red : lapsBrush, false, TextAlign.Right);
+    }
+
+    /// <summary>
+    /// Y key, left of the minimap: what heats, cools and wears the player's tyres right now, by cause. The wear is what a
+    /// whole lap driven like this would cost.
+    /// </summary>
+    private void DrawTyreWork(DrawingContext ctx, double w, double h)
+    {
+        var p = _race!.Player;
+        var work = p.TyreWork;
+        var lap = _race.Track.Length * 100; // share per metre -> % per lap
+        const double width = 236, height = 164;
+        var x = w - MinimapSize - 12 - 8 - width;
+        var y = h - height - 12;
+        ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 8);
+        Text(ctx, "TYRES NOW", x + 12, y + 8, 12, Hud.White, true);
+        Text(ctx, "HEAT °C/s", x + 150, y + 9, 10, Hud.Grey, true, TextAlign.Right);
+        Text(ctx, "WEAR %/lap", x + width - 12, y + 9, 10, Hud.Grey, true, TextAlign.Right);
+
+        void Row(int i, string name, double heat, double? wear, bool avoidable)
+        {
+            var ry = y + 28 + i * 18;
+            var heats = Math.Abs(heat) >= 0.05;
+            var wears = wear * lap >= 0.5;
+            var alarm = avoidable && (heats || wears);
+            Text(ctx, name, x + 12, ry, 12, alarm ? Hud.Red : Hud.Grey, alarm);
+            Text(ctx, heats ? heat.ToString("+0.0;-0.0") : "-", x + 150, ry, 12, !heats ? Hud.Grey : heat < 0 ? Hud.Cyan : alarm ? Hud.Red : Hud.Orange, true, TextAlign.Right);
+            if (wear is { } share)
+                Text(ctx, wears ? $"{share * lap:0}" : "-", x + width - 12, ry, 12, !wears ? Hud.Grey : alarm ? Hud.Red : Hud.White, true, TextAlign.Right);
+        }
+
+        Row(0, "Rolling", work.RollingHeat, work.RollingWear, false);
+        Row(1, "Cornering", work.CornerHeat, work.CornerWear, false);
+        Row(2, "Braking", work.BrakeHeat, null, false);
+        Row(3, "Too much steer", work.SlideHeat, work.SlideWear, true);
+        Row(4, "Locked brakes", work.LockHeat, work.LockWear, true);
+        Row(5, "Cooling", work.Cooling, null, false);
+
+        ctx.FillRectangle(Hud.BarBg, new Rect(x + 12, y + 138, width - 24, 1));
+        var heatBrush = work.Heat > 0 && p.TyresHot ? Hud.Red : work.Heat < 0 && p.TyresCold ? Hud.Cyan : Hud.White;
+        Text(ctx, "Total", x + 12, y + 142, 12, Hud.White, true);
+        Text(ctx, work.Heat.ToString("+0.0;-0.0;0.0"), x + 150, y + 142, 12, heatBrush, true, TextAlign.Right);
+        Text(ctx, $"{work.Wear * lap:0}", x + width - 12, y + 142, 12, Hud.White, true, TextAlign.Right);
     }
 
     private const double MinimapSize = 200;

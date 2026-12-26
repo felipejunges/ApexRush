@@ -693,8 +693,20 @@ public sealed class Car
                    made * (Physics.TyreSlideHeat * Math.Min(Physics.TyreMaxSlide, excess) + (locked ? Physics.TyreLockUpHeat : 0));
         if (Compound == TyreCompound.Hard) heat *= Physics.HardTyreWarmFactor;
         heat -= Physics.WaterCooling * TrackWetness * rolling * (1 - Math.Min(1, load)) * Math.Max(0, TyreTemp - Physics.TyreIdealMin);
+        if (IsPlayer)
+        {
+            // The same sum, split by cause
+            var part = Compound == TyreCompound.Hard ? Physics.HardTyreWarmFactor : 1;
+            var work = made * rolling * rate * part;
+            TyreWork.AddHeat(dt, work * Physics.TyreRollingHeat, work * Physics.TyreCornerHeat * load, work * Physics.TyreBrakeHeat * brake,
+                made * part * Physics.TyreSlideHeat * Math.Min(Physics.TyreMaxSlide, excess), locked ? made * part * Physics.TyreLockUpHeat : 0, heat);
+        }
+
         TyreTemp = Math.Clamp(TyreTemp + heat * dt, Physics.TyreAmbientTemp, Physics.TyreMaxTemp);
     }
+
+    /// <summary>What heats and wears the tyres at the moment, by cause (the player's car only, for the HUD).</summary>
+    public TyreWork TyreWork { get; } = new();
 
     /// <summary>Damage from contact with other cars (0..1): costs top speed and pull until repaired in the pits.</summary>
     public double Damage { get; set; }
@@ -1024,6 +1036,7 @@ public sealed class Car
             DrsOpen = false;
             KersDeploying = KersCharging = KersCoastHarvesting = false;
             UpdateTyreTemperature(dt, 0, 0, 0, false); // standing still: they cool down
+            if (IsPlayer) TyreWork.AddWear(dt, 0, 0, 0, 0);
             UpdateGearbox(dt);
             return;
         }
@@ -1184,9 +1197,20 @@ public sealed class Car
         UpdateTyreTemperature(dt, lat / maxLat, brake, SlideAmount, locked);
 
         // Wear & fuel (not consumed on the cool-down lap)
-        if (Finished) return;
+        if (Finished)
+        {
+            if (IsPlayer) TyreWork.AddWear(dt, 0, 0, 0, 0);
+            return;
+        }
+
         var lateralLoad = lat / Physics.BaseGrip;
         var lockUp = locked ? Physics.LockUpWear : 0;
+        if (IsPlayer)
+        {
+            var perMetre = Speed > 1 ? Physics.CompoundWear(Compound) * ConsumptionRate : 0;
+            TyreWork.AddWear(dt, perMetre * (0.55 + (OffTrack ? 0.8 : 0)), perMetre * 0.9 * lateralLoad, perMetre * 0.35 * SlideAmount, perMetre * lockUp);
+        }
+
         TyreWear = Math.Min(1, TyreWear + dist * Physics.CompoundWear(Compound) * ConsumptionRate * (0.55 + 0.9 * lateralLoad + (OffTrack ? 0.8 : 0) + lockUp));
         if (Fuel > 0)
             Fuel = Math.Max(0, Fuel - dist / Physics.FullTankRange * ConsumptionRate * (0.3 + 0.6 * throttle));
