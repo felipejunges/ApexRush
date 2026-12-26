@@ -317,21 +317,44 @@ public sealed class AiDriver
             if (side != 0) _laneTarget = side * Math.Min(maxLane, 3.8) - lineOffsetHere;
         }
 
-        // Stranded car ahead (double yellow): move to the side of the track with room to get past it.
-        var stuck = race.StrandedAhead(car, Physics.StuckCarWarningDistance, out var stuckGap);
+        // Stranded car ahead (double yellow), or one stopped under the VSC: move to the side of the track with room to get past it.
+        var stuck = race.ObstacleAhead(car, Physics.StuckCarWarningDistance, out var stuckGap);
         if (stuck != null && !yielding)
         {
             const double clearance = 3.8;
             var lineThere = track.LineOffsetAt(stuck.TrackS);
-            if (Math.Abs(lineThere + _laneTarget - stuck.Lateral) < clearance)
+            // Several cars may be stopped together: look for a way past all of them.
+            double Room(double lateral)
             {
-                var left = stuck.Lateral - clearance;
-                var right = stuck.Lateral + clearance;
-                var leftOk = left > -maxLane;
-                var rightOk = right < maxLane;
-                var chosen = leftOk && rightOk
-                    ? Math.Abs(left - car.Lateral) < Math.Abs(right - car.Lateral) ? left : right
-                    : leftOk ? left : rightOk ? right : stuck.Lateral >= 0 ? -maxLane : maxLane;
+                var room = double.PositiveInfinity;
+                foreach (var o in cars)
+                    if (o != car && race.IsObstacle(o) && Math.Abs(track.SignedDelta(o.TrackS, stuck.TrackS)) < 12)
+                        room = Math.Min(room, Math.Abs(lateral - o.Lateral));
+                return room;
+            }
+
+            if (Room(lineThere + _laneTarget) < clearance)
+            {
+                // The nearest place with enough room, or else the one with the most.
+                var chosen = stuck.Lateral >= 0 ? -maxLane : maxLane;
+                var best = Math.Min(Room(chosen), clearance);
+                void Try(double lateral)
+                {
+                    if (Math.Abs(lateral) > maxLane) return;
+                    var room = Math.Min(Room(lateral) + 1e-6, clearance);
+                    if (room < best || room == best && Math.Abs(lateral - car.Lateral) >= Math.Abs(chosen - car.Lateral)) return;
+                    chosen = lateral;
+                    best = room;
+                }
+
+                Try(-chosen);
+                foreach (var o in cars)
+                {
+                    if (o == car || !race.IsObstacle(o) || Math.Abs(track.SignedDelta(o.TrackS, stuck.TrackS)) >= 12) continue;
+                    Try(o.Lateral - clearance);
+                    Try(o.Lateral + clearance);
+                }
+
                 _laneTarget = chosen - lineThere;
             }
         }
@@ -356,7 +379,7 @@ public sealed class AiDriver
             _laneTarget = MathUtil.Clamp(away, -maxLane, maxLane) - lineOffsetHere;
         }
 
-        _laneOffset = MathUtil.MoveTowards(_laneOffset, _laneTarget, 3.0 * dt);
+        _laneOffset = MathUtil.MoveTowards(_laneOffset, _laneTarget, (stuck != null && stuckGap < 40 ? 6.0 : 3.0) * dt); // quicker around a stopped car
 
         // Moving over for the pit entry: wait (and drop back) while a car alongside is in the way,
         // instead of squeezing it into the wall.
@@ -450,7 +473,13 @@ public sealed class AiDriver
         if (ahead != null && Math.Abs(ahead.Lateral - car.Lateral) < 2.8 && ahead.Speed < car.Speed)
         {
             var room = Math.Max(0, aheadGap - followRoom);
-            targetSpeed = Math.Min(targetSpeed, Math.Sqrt(ahead.Speed * ahead.Speed + 2 * decel * room) - 0.3);
+            var limit = Math.Sqrt(ahead.Speed * ahead.Speed + 2 * decel * room) - 0.3;
+            // Behind a stopped car: keep rolling while there is space to steer around it, a standing car cannot move over.
+            // Close behind it but partly beside it already: go on slowly, or it would block the track as well.
+            var beside = Math.Abs(ahead.Lateral - car.Lateral);
+            if (race.IsObstacle(ahead) && (aheadGap > 5.5 || beside > 1.2))
+                limit = Math.Max(limit, aheadGap > 8 || beside > 2 ? Physics.ObstacleRollSpeed : 3);
+            targetSpeed = Math.Min(targetSpeed, limit);
         }
 
         if (vscOn) targetSpeed = Math.Min(targetSpeed, VscSingleFileSpeed(car, track, cars, race, ahead, aheadGap, followRoom, decel));

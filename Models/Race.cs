@@ -1462,13 +1462,14 @@ public sealed class Race
     public Car? VscGiveBackTo(Car car) => VscOrdering ? _vscGiveBack.GetValueOrDefault(car) : null;
 
     /// <summary>
-    /// Under the VSC, <paramref name="car"/> may pass <paramref name="other"/> only when it limps on three wheels or, once
+    /// Under the VSC, <paramref name="car"/> may pass <paramref name="other"/> only when it is a hazard (stopped, spun:
+    /// <see cref="Car.Hazard"/>) or limps on three wheels or, once
     /// the danger is gone, to take back a place it lost, to get past a lapped or finished car in the queue, or when it is
     /// waved by and <paramref name="other"/> is a lap (or more) ahead of it. A waved-by car is not passed back, unless it crawls.
     /// </summary>
     public bool VscMayPass(Car car, Car other)
     {
-        if (other.HasLostWheel) return true;
+        if (other.Hazard || other.HasLostWheel) return true;
         if (!VscOrdering) return false;
         if (other.Finished || VscGiveBackTo(other) == car) return true;
         if (_vscGiveBack.ContainsKey(car)) return false;
@@ -1479,7 +1480,7 @@ public sealed class Race
     /// <summary><paramref name="car"/> is ahead of <paramref name="by"/> on the road but behind it in the race.</summary>
     private bool IsLapped(Car car, Car by) => car.Progress < by.Progress - 10 && Track.SignedDelta(car.TrackS, by.TrackS) > 0;
 
-    private static bool InVscOrder(Car c) => !c.Finished && !c.InPitLane && !c.Stranded && !c.HasLostWheel;
+    private static bool InVscOrder(Car c) => !c.Finished && !c.InPitLane && !c.Hazard && !c.Stranded && !c.HasLostWheel;
 
     /// <summary>Cars spun round (facing more than 90° off the track direction) in the last step (the trigger fires when the count reaches <see cref="Physics.VscSpinningCars"/>).</summary>
     private int _spinningCars;
@@ -1518,7 +1519,15 @@ public sealed class Race
         }
         // A real spin: the car ends up turned more than 90° away from the direction of the track (a brief yaw kick
         // from a bump does not count; both cars in an ordinary hit "spin" for a moment).
-        var spinning = Cars.Count(c => !c.Finished && !c.InPitLane && Vec2.Dot(c.Forward, Track.Tangents[c.TrackIndex]) < 0);
+        var spinning = 0;
+        foreach (var c in Cars)
+        {
+            var racing = !c.Finished && !c.InPitLane;
+            var spunRound = racing && Vec2.Dot(c.Forward, Track.Tangents[c.TrackIndex]) < 0;
+            if (spunRound) spinning++;
+            c.Hazard = racing && (c.Stranded || c.StoppedTimer > Physics.HazardStopTime && (c.StoppedTimer > Physics.HazardWaitTime || !IsWaiting(c)) || spunRound || c.LostControl || c.EngineStopped ||
+                                  c.Hazard && c.Velocity.Length < Physics.HazardClearSpeed);
+        }
         var pileUp = enabled && spinning >= spinningCars && _spinningCars < spinningCars;
         _spinningCars = spinning;
 
@@ -1530,7 +1539,7 @@ public sealed class Race
                 ClearVscOrder(); // UpdateVscOrder marks the running order; cars stopped on track are left out
                 _vscWaveBy.Clear();
                 var why = pileUp ? "cars spinning" : stoppedCar!.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track";
-                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking", Color.FromRgb(255, 210, 40), 4);
+                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking except stopped cars", Color.FromRgb(255, 210, 40), 4);
             }
             _vscSince = Time;
             if (_vsc == VscPhase.None) _vsc = VscPhase.Danger;
@@ -1980,14 +1989,24 @@ public sealed class Race
     }
 
     /// <summary>The nearest stranded car (other than <paramref name="car"/>) ahead within <paramref name="range"/> m, or alongside.</summary>
-    public Car? StrandedAhead(Car car, double range, out double gap)
+    public Car? StrandedAhead(Car car, double range, out double gap) => NearestAhead(car, range, o => o.Stranded, out gap);
+
+    /// <summary>The same for a car to drive around: stranded or, under the VSC, any hazard that is (nearly) stopped.</summary>
+    public Car? ObstacleAhead(Car car, double range, out double gap) => NearestAhead(car, range, IsObstacle, out gap);
+
+    /// <summary>Stopped behind another slow car, not the cause of the trouble.</summary>
+    private bool IsWaiting(Car car) => NearestAhead(car, 25, o => o.Velocity.Length < Physics.HazardClearSpeed && Track.SignedDelta(o.TrackS, car.TrackS) > 3, out _) != null;
+
+    public bool IsObstacle(Car car) => !car.InPitLane && (car.Stranded || VscActive && car.Hazard && car.Velocity.Length < Physics.HazardClearSpeed);
+
+    private Car? NearestAhead(Car car, double range, Func<Car, bool> counts, out double gap)
     {
         Car? found = null;
         gap = double.PositiveInfinity;
         if (car.InPitLane) return null;
         foreach (var o in Cars)
         {
-            if (o == car || !o.Stranded || o.InPitLane) continue;
+            if (o == car || o.InPitLane || !counts(o)) continue;
             var ds = Track.SignedDelta(o.TrackS, car.TrackS);
             if (ds < -6 || ds > range || ds >= gap) continue;
             gap = ds;

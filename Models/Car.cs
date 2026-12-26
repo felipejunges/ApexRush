@@ -216,6 +216,19 @@ public static class Physics
     /// <summary>...and one stopped for longer than this (s) brings out the VSC.</summary>
     public const double VscStopTime = 3.5;
 
+    /// <summary>A car stopped on track this long (s) is a hazard: the others may pass it, also under the VSC.</summary>
+    public const double HazardStopTime = 0.5;
+
+    /// <summary>The same for a car that stands behind another slow car: it is only waiting, unless it takes this long (s).</summary>
+    public const double HazardWaitTime = 5;
+
+    /// <summary>A hazard is one until it drives faster than this again (m/s), so nobody has to break off a pass when it pulls away.
+    /// Below the speed at which the AI rolls past a stopped car (<see cref="ObstacleRollSpeed"/>), or the whole queue behind it would count as hazards.</summary>
+    public const double HazardClearSpeed = 5;
+
+    /// <summary>The AI does not slow down below this while there is space to steer around a stopped car (m/s): a standing car cannot move over.</summary>
+    public const double ObstacleRollSpeed = 6;
+
     /// <summary>The VSC stays out at least this long (s, "VSC ending" included), even once nobody is stopped.</summary>
     public const double VscMinTime = 12;
 
@@ -843,6 +856,9 @@ public sealed class Car
 
     /// <summary>How long the car has been stopped (slower than <see cref="Physics.VscStopSpeed"/>) on the track: the VSC trigger.</summary>
     public double StoppedTimer { get; set; }
+
+    /// <summary>Stopped, spinning, spun round or out of fuel on the track (<see cref="Race.UpdateVsc"/>): may be passed under the VSC, and loses its place in the marked order.</summary>
+    public bool Hazard { get; set; }
 
     /// <summary>Stuck in a wall: the car waits for the marshals (the VSC comes out if it stays stopped).</summary>
     public bool Stranded { get; set; }
