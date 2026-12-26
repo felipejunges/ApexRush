@@ -79,7 +79,7 @@ public static class PitCrewVisual
 
     private static double Priority(Car car) => car.CrewReady + car.Pit switch
     {
-        PitPhase.Service or PitPhase.TowPenalty => 4,
+        PitPhase.Service or PitPhase.OnTruck => 4,
         PitPhase.ToBox => 2,
         _ => 0
     };

@@ -333,9 +333,13 @@ public sealed class RaceCanvas : Control
                 DrawGhost(ctx, upper);
                 if (_debug) DrawWakeCones(ctx, view, upper);
                 DrawSpray(ctx, view, upper);
+                foreach (var truck in _race.Trucks)
+                    if ((!truck.InPitLane && track.OnBridge(truck.TrackS)) == upper) TowTruckVisual.Draw(ctx, truck, view, _race.Time);
                 foreach (var car in _race.Cars.OrderBy(c => c.IsPlayer ? 1 : 0))
                 {
-                    if ((!car.InPitLane && track.OnBridge(car.TrackS)) != upper) continue;
+                    var carried = car.Pit == PitPhase.OnTruck;
+                    if (carried && _race.TruckOf(car) is { Hidden: true }) continue;
+                    if (((!car.InPitLane || carried) && track.OnBridge(car.TrackS)) != upper) continue;
                     var p = new Point(car.Position.X, car.Position.Y);
                     if (!view.Contains(p)) continue;
                     DrawCar(ctx, car);
@@ -353,15 +357,8 @@ public sealed class RaceCanvas : Control
         if (_tyreWorkView is TyreWorkView.Both or TyreWorkView.Bar) DrawTyreHeatBar(ctx, world);
         DrawNameTags(ctx, world, w, h);
         if (_showCornerHints) DrawCornerHintHud(ctx, world);
-        if (_debug) DrawSpeedDebug(ctx, world);
         DrawHud(ctx, w, h);
     }
-
-    private static readonly IBrush DebugBg = new ImmutableSolidColorBrush(Color.FromArgb(200, 10, 12, 18));
-    private static readonly IBrush DebugPlus = new ImmutableSolidColorBrush(Color.FromRgb(120, 230, 120));
-    private static readonly IBrush DebugMinus = new ImmutableSolidColorBrush(Color.FromRgb(255, 120, 110));
-    private static readonly IBrush DebugText = new ImmutableSolidColorBrush(Color.FromRgb(220, 220, 225));
-    private static readonly IBrush DebugDim = new ImmutableSolidColorBrush(Color.FromRgb(130, 130, 140));
 
     private static readonly IBrush SprayBrush = new ImmutableSolidColorBrush(Color.FromRgb(215, 225, 240));
     private static readonly IBrush GloomShade = new ImmutableSolidColorBrush(Color.FromArgb(90, 10, 18, 35)); // at its darkest
@@ -503,77 +500,100 @@ public sealed class RaceCanvas : Control
         }
     }
 
-    /// <summary>F3: small print next to the player's car with everything that shapes its speed this instant.</summary>
-    private void DrawSpeedDebug(DrawingContext ctx, Matrix world)
+    /// <summary>
+    /// F3, above the tyre window: everything that shapes the player's speed this instant. First what changes the top speed
+    /// and the pull of the engine, then the forces, then the corner. The lines never move, so they can be read while driving.
+    /// </summary>
+    private void DrawSpeedWindow(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
         var p = race.Player;
         var d = p.Dbg;
-        const double kmh = 3.6;
-        static string Pct(double f) => f >= 1 ? $"+{(f - 1) * 100:0.#}%" : $"-{(1 - f) * 100:0.#}%";
-
-        var lines = new List<(string Text, IBrush Brush)>();
-        void L(string text, IBrush? brush = null) => lines.Add((text, brush ?? DebugText));
-
-        L($"SPEED {p.Speed * kmh:0.0} km/h   net {d.Net:+0.00;-0.00} m/s²", d.Net >= 0 ? DebugPlus : DebugMinus);
-
-        // Top speed
-        var top = new List<string>();
-        if (d.DrsTop != 1) top.Add($"DRS {Pct(d.DrsTop)}");
-        if (d.TowTop > 1.0005) top.Add($"slipstream {Pct(d.TowTop)}");
-        if (d.DamageTop != 1) top.Add($"damage {Pct(d.DamageTop)}");
-        if (d.AiTop != 1) top.Add($"driver {Pct(d.AiTop)}");
-        if (d.OffTrackTop != 1) top.Add($"off track {Pct(d.OffTrackTop)}");
-        if (d.FuelEmpty) top.Add("NO FUEL");
-        if (d.PitLimiter) top.Add($"pit limiter {Physics.PitSpeedLimit * kmh:0}");
-        L($"TOP {d.Top * kmh:0} km/h (base {d.BaseTop * kmh:0}){(top.Count > 0 ? "  " + string.Join(", ", top) : "")}",
-            top.Count > 0 ? DebugText : DebugDim);
-
-        // Engine
-        if (d.Engine > 0)
+        const double kmh = 3.6, width = 236, rowH = 15, height = 352;
+        var x = w - MinimapSize - 12 - 8 - width;
+        var y = h - height - 12;
+        if (_tyreWorkView is TyreWorkView.Both or TyreWorkView.Window) y -= TyreWindowHeight + 8;
+        if (y < StandingsBottom(h) + 8) // no room above it (small window, many cars): to the left of it
         {
-            var mods = new List<string> { $"throttle {d.Throttle * 100:0}%" };
-            if (d.Gear != 1) mods.Add(d.Gear == 0 ? "REV LIMITER" : $"gear {Pct(d.Gear)}");
-            if (d.Kers != 1) mods.Add($"KERS {Pct(d.Kers)}");
-            if (d.Drs != 1) mods.Add($"DRS {Pct(d.Drs)}");
-            if (d.DamageAccel != 1) mods.Add($"damage {Pct(d.DamageAccel)}");
-            mods.Add($"fuel weight {Pct(d.Mass)}");
-            mods.Add($"near top {Pct(d.TopFade)}");
-            L($"+{d.Engine:0.00} engine: {string.Join(", ", mods)}", DebugPlus);
+            x -= width + 8;
+            y = h - height - 12;
         }
-        else if (d.Throttle > 0 && d.Gear == 0) L("+0.00 engine: REV LIMITER - shift up (A)", DebugMinus);
-        else if (d.Throttle > 0 && d.OverTop > 0) L("+0.00 engine: at top speed", DebugDim);
-        else L("+0.00 engine: off throttle", DebugDim);
 
-        // Everything that takes speed away
-        void Minus(double v, string what)
+        ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 8);
+        const double column = 160;
+        void Left(double ry, string name, IBrush? brush = null) => Text(ctx, name, x + 12, ry, 12, brush ?? Hud.Grey, brush != null);
+        void Right(double ry, string value, IBrush brush, double at = width - 12) => Text(ctx, value, x + at, ry, 12, brush, true, TextAlign.Right);
+        void Line(double ry) => ctx.FillRectangle(Hud.BarBg, new Rect(x + 12, ry, width - 24, 1));
+
+        Text(ctx, "SPEED NOW", x + 12, y + 8, 12, Hud.White, true);
+        Text(ctx, "TOP", x + column, y + 9, 10, Hud.Grey, true, TextAlign.Right);
+        Text(ctx, "ENGINE", x + width - 12, y + 9, 10, Hud.Grey, true, TextAlign.Right);
+
+        // Factors, as a change in %; null: does not act there.
+        var pulling = d.Engine > 0;
+        var row = y + 28;
+        void Factor(string name, double? top, double? engine)
         {
-            if (v > 0.005) L($"-{v:0.00} {what}", DebugMinus);
+            void Cell(double? factor, double at)
+            {
+                if (factor is not { } f) return;
+                var percent = (f - 1) * 100;
+                var acts = Math.Abs(percent) >= 0.05;
+                Right(row, acts ? percent.ToString("+0.0;-0.0") + "%" : "-", !acts ? Hud.Grey : percent < 0 ? Hud.Red : Hud.Green, at);
+            }
+
+            Left(row, name);
+            Cell(top, column);
+            Cell(engine, width - 12);
+            row += rowH;
         }
-        Minus(d.Brake, $"brakes {(p.Brake > Physics.LockUpBrake ? "LOCKED - wearing tyres" : "normal")} (pedal {p.Brake * 100:0}%, grip {d.BrakeGrip * 100:0}%)");
-        Minus(d.KersHarvest, "KERS auto charge");
-        Minus(d.OverTop, "above top speed");
-        Minus(d.SlideScrub, "sliding (tyres scrubbing)");
-        Minus(d.OffTrackDrag, "grass / gravel");
-        Minus(d.Rolling, "rolling resistance & drag");
 
-        // State that matters
-        L($"grip {p.Grip * 100:0}%  corner load {d.Lat:0.0}/{d.MaxLat:0.0} m/s²  tyres {(1 - p.TyreWear) * 100:0}% {p.TyreTemp:0}°C (grip {Pct(Physics.TemperatureGripFactor(p.TyreTemp))})  fuel {p.Fuel * 100:0}%  damage {p.Damage * 100:0}%",
-            d.Lat >= d.MaxLat - 0.05 ? DebugMinus : DebugDim);
-        L($"gear {p.Gear} {p.Rpm:0} rpm  KERS M{p.KersMode} batt {p.KersBattery * 100:0}%{(p.KersDeploying ? " DEPLOY" : p.KersCharging ? " CHARGE" : "")}  DRS {(p.DrsOpen ? "OPEN" : p.DrsAllowed ? "allowed" : "-")}",
-            DebugDim);
+        Factor("DRS", d.DrsTop, pulling ? d.Drs : 1);
+        Factor("KERS", null, pulling ? d.Kers : 1);
+        Factor("Slipstream", d.TowTop, null);
+        Factor("Damage", d.DamageTop, pulling ? d.DamageAccel : 1);
+        Factor("Off track", d.OffTrackTop, null);
+        Factor("Gear", null, pulling ? d.Gear : 1);
+        Factor("Fuel weight", null, pulling ? d.Mass : 1);
+        Factor("Near top speed", null, pulling ? d.TopFade : 1);
 
-        // Just below-right of the car.
-        var sp = new Point(p.Position.X, p.Position.Y).Transform(world);
-        const double size = 10, lh = 13;
-        var x = sp.X + 30;
-        var y = sp.Y + 24;
-        var width = 0.0;
-        foreach (var (text, _) in lines)
-            width = Math.Max(width, new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Hud.Normal, size, DebugText).Width);
-        ctx.FillRectangle(DebugBg, new Rect(x - 5, y - 4, width + 10, lines.Count * lh + 6), 4);
-        for (var i = 0; i < lines.Count; i++)
-            Text(ctx, lines[i].Text, x, y + i * lh, size, lines[i].Brush);
+        Line(row + 3);
+        row += 9;
+        Text(ctx, "FORCES", x + 12, row, 10, Hud.Grey, true);
+        Text(ctx, "m/s²", x + width - 12, row, 10, Hud.Grey, true, TextAlign.Right);
+        row += rowH;
+        void Force(string name, double value, bool alarm = false)
+        {
+            var acts = Math.Abs(value) >= 0.05;
+            Left(row, name, alarm ? Hud.Red : null);
+            Right(row, acts ? value.ToString("+0.0;-0.0") : "-", !acts ? Hud.Grey : value < 0 ? Hud.Red : Hud.Green);
+            row += rowH;
+        }
+
+        var limiter = d.Throttle > 0 && d.Gear == 0;
+        Force(d.FuelEmpty ? "Engine: no fuel" : limiter ? "Engine: rev limiter" : $"Engine (throttle {d.Throttle * 100:0}%)", d.Engine, d.FuelEmpty || limiter);
+        var locked = d.Brake > 0 && p.Brake > Physics.LockUpBrake;
+        Force(locked ? $"Brakes locked ({p.Brake * 100:0}%)" : $"Brakes (pedal {p.Brake * 100:0}%)", -d.Brake, locked);
+        Force("KERS charging", -d.KersHarvest);
+        Force("Above top speed", -d.OverTop);
+        Force("Sliding", -d.SlideScrub, d.SlideScrub >= 0.05);
+        Force("Grass / gravel", -d.OffTrackDrag, d.OffTrackDrag >= 0.05);
+        Force("Rolling and drag", -d.Rolling);
+        Left(row, "Total", Hud.White);
+        Right(row, d.Net.ToString("+0.0;-0.0;0.0"), d.Net < 0 ? Hud.Red : Hud.White);
+        row += rowH;
+
+        Line(row + 3);
+        row += 7;
+        Left(row, d.PitLimiter ? "Speed / pit limiter" : "Speed / top km/h");
+        Right(row, $"{p.Speed * kmh:0} / {d.Top * kmh:0}", Hud.White);
+        row += rowH;
+        var full = d.Lat >= d.MaxLat - 0.05;
+        Left(row, "Corner load / limit", full ? Hud.Red : null);
+        Right(row, $"{d.Lat:0.0} / {d.MaxLat:0.0}", full ? Hud.Red : Hud.White);
+        row += rowH;
+        Left(row, "Grip");
+        Right(row, $"{p.Grip * 100:0}%", Hud.White);
     }
 
     private void DrawGrassGrid(DrawingContext ctx, Rect view)
@@ -1007,6 +1027,7 @@ public sealed class RaceCanvas : Control
         if (!_slowHud.IsVisible) DrawSlowHud(ctx, w, h);
         DrawCarStatus(ctx, h);
         if (_tyreWorkView is TyreWorkView.Both or TyreWorkView.Window) DrawTyreWork(ctx, w, h);
+        if (_debug) DrawSpeedWindow(ctx, w, h);
         DrawGhostDelta(ctx);
         DrawRadio(ctx);
         DrawLightsAndMessages(ctx, w, h);
@@ -1054,15 +1075,19 @@ public sealed class RaceCanvas : Control
         DrawMinimap(ctx, w, h);
     }
 
+    /// <summary>Big fields: tighter rows, so the list ends above the minimap and the weather at the bottom right.</summary>
+    private double StandingsRowHeight(double h) =>
+        Math.Clamp((h - MinimapSize - WeatherStripHeight - 24 - 12 - 30 - 12) / Math.Max(1, _race!.Standings.Count), 15, 22);
+
+    private double StandingsBottom(double h) => 12 + 30 + _race!.Standings.Count * StandingsRowHeight(h);
+
     private void DrawStandings(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
         var width = 286.0;
         var x = w - width - 12;
-        var rows = race.Standings.Count;
-        // Big fields: tighter rows, so the list ends above the minimap and the weather at the bottom right.
-        var rowH = Math.Clamp((h - MinimapSize - WeatherStripHeight - 24 - 12 - 30 - 12) / Math.Max(1, rows), 15, 22);
-        ctx.FillRectangle(Hud.Panel, new Rect(x, 12, width, 30 + rows * rowH), 8);
+        var rowH = StandingsRowHeight(h);
+        ctx.FillRectangle(Hud.Panel, new Rect(x, 12, width, StandingsBottom(h) - 12), 8);
         if (race.IsOpenSession)
         {
             DrawSessionTimes(ctx, x, width, rowH);
@@ -1073,7 +1098,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, "LAP", x + 130, 19, 10, Hud.Grey, true, TextAlign.Center);
         Text(ctx, "STINT", x + 146, 19, 10, Hud.Grey, true); // tyre and laps since the last pit stop
         var leaderLap = race.Standings.Count > 0 ? race.CurrentLap(race.Standings[0]) : 1;
-        for (var i = 0; i < rows; i++)
+        for (var i = 0; i < race.Standings.Count; i++)
         {
             var c = race.Standings[i];
             var y = 40 + i * rowH;
@@ -1085,7 +1110,7 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{lap}", x + 130, y + 1, 11, lap < leaderLap ? Hud.Grey : Hud.White, false, TextAlign.Center); // grey: lapped
             Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true);
             Text(ctx, $"{c.LapsSincePit}", x + 160, y + 1, 11, Hud.Grey); // laps since the last pit stop
-            if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Red, true);
+            if (c.Pit == PitPhase.OnTruck) Text(ctx, "TOW", x + 184, y, 11, Hud.Red, true);
             else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
@@ -1236,7 +1261,7 @@ public sealed class RaceCanvas : Control
             PitPhase.Service when p.PitServiceDone => "READY - [P] to leave the box",
             PitPhase.Service => $"FUELLING {p.Fuel * 100:0}% - [P] release",
             PitPhase.ToExit => "PIT EXIT - limiter on",
-            PitPhase.TowPenalty => $"TOW PENALTY {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s",
+            PitPhase.OnTruck => "ON THE TOW TRUCK",
             PitPhase.Garage when p.Finished => "IN THE GARAGE - session over",
             PitPhase.Garage => "IN THE GARAGE - press UP to go out",
             _ when p.PitRequested => p.CrewReady < 1 ? $"PIT - crew ready in {p.CrewReadyIn:0}s [P to cancel]" : "PIT - crew ready [P to cancel]",
@@ -1277,7 +1302,7 @@ public sealed class RaceCanvas : Control
         var p = _race!.Player;
         var work = p.TyreWork;
         var lap = _race.Track.Length * 100; // share per metre -> % per lap
-        const double width = 236, height = 164;
+        const double width = 236, height = TyreWindowHeight;
         var x = w - MinimapSize - 12 - 8 - width;
         var y = h - height - 12;
         ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 8);
@@ -1330,6 +1355,7 @@ public sealed class RaceCanvas : Control
         ctx.FillRectangle(Hud.White, new Rect(car.X - 0.5, y - 1, 1, height + 2));
     }
 
+    private const double TyreWindowHeight = 164;
     private const double MinimapSize = 200;
     private const double WeatherStripHeight = 46;
 
@@ -1388,6 +1414,14 @@ public sealed class RaceCanvas : Control
         var start = t.PointAt(0);
         var sp = new Point(start.X, start.Y).Transform(m);
         ctx.FillRectangle(Hud.White, new Rect(sp.X - 2, sp.Y - 5, 4, 10));
+        foreach (var truck in race.Trucks)
+        {
+            if (!truck.Visible) continue;
+            var tp = new Point(truck.Position.X, truck.Position.Y).Transform(m);
+            var r = truck.Available ? 2.5 : 4.5; // small: waiting at its post
+            ctx.FillRectangle(Hud.Orange, new Rect(tp.X - r, tp.Y - r, 2 * r, 2 * r));
+        }
+
         foreach (var c in race.Cars.OrderBy(c => c.IsPlayer))
         {
             var cp = new Point(c.Position.X, c.Position.Y).Transform(m);
@@ -1454,15 +1488,20 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"!! STUCK CAR AHEAD - {race.PlayerStuckCarGap:0} m, {side} - slow down !!", w / 2, 236, 20,
                 blink ? Hud.Black : Hud.Yellow, true, TextAlign.Center, blink ? VscBrush : Hud.Panel);
         }
+        else if (race.PlayerTruckAhead is { } truck && race.State == RaceState.Running)
+        {
+            var side = Math.Abs(truck.Lateral) < 1.5 ? "in the MIDDLE" : truck.Lateral < 0 ? "on the LEFT" : "on the RIGHT";
+            Text(ctx, $"TOW TRUCK AHEAD - {race.PlayerTruckGap:0} m, {side}", w / 2, 236, 18, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
+        }
         if (p.Stranded)
             Text(ctx, p.TowRequested
-                    ? $"TOW TRUCK on its way - {Math.Max(0, Physics.TowDelay - (race.Time - p.TowCalledAt)):0.0}s"
+                    ? race.TruckOf(p) is { } coming ? $"TOW TRUCK on its way - {coming.DistanceToGo:0} m" : "All tow trucks are busy - you get the first free one"
                     : p.EngineStopped
                         ? $"ENGINE STOPPED - press G for the tow truck (marshals call it in {Math.Max(0, Physics.TowAutoCallTime - (race.Time - p.StrandedAt)):0}s)"
                         : $"STUCK - marshals recovering your car: {Math.Max(0, Physics.MarshalRecoveryTime - (race.Time - p.StrandedAt)):0.0}s  ·  G = tow to the pits",
                 w / 2, h - 96, 20, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
-        else if (p.Pit == PitPhase.TowPenalty)
-            Text(ctx, $"ON THE TOW TRUCK - {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s to the box",
+        else if (p.Pit == PitPhase.OnTruck)
+            Text(ctx, $"ON THE TOW TRUCK - {race.TruckOf(p)?.DistanceToGo ?? 0:0} m to your box",
                 w / 2, h - 96, 20, Hud.Red, true, TextAlign.Center, Hud.Panel);
         else if (race.State == RaceState.Running && !p.InPitLane && !p.Finished && p.Velocity.Length < Physics.TowRequestSpeed && p.Damage >= 0.5)
             Text(ctx, "Car too damaged? G = call the tow truck", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
@@ -1488,7 +1527,8 @@ public sealed class RaceCanvas : Control
         if (race.State == RaceState.Running && !p.Finished)
         {
             string? warn = null;
-            if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow truck";
+            if (p.InPitLane) { } // in the crew's hands, or on the tow truck
+            else if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow truck";
             else if (p.HasLostWheel) warn = "WHEEL LOST - box, or stop and press G for the tow truck!";
             else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";

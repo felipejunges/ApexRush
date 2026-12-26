@@ -403,7 +403,7 @@ public sealed class TeamRadio
     {
         // Compare with the neighbours of a moment ago: a car in the pit lane soon drops down the order.
         foreach (var (car, where) in new[] { (_nearAhead, "ahead of you"), (_nearBehind, "behind you") })
-            if (car is { InPitLane: true, Finished: false } && !p.InPitLane)
+            if (car is { InPitLane: true, Finished: false, Pit: not PitPhase.OnTruck } && !p.InPitLane)
                 Say(RadioLevel.Everything, "pits" + car.Name, $"{car.Name}, the car {where}, is in the pits.", 60);
         _nearAhead = ahead is { InPitLane: false } ? ahead : null;
         _nearBehind = behind is { InPitLane: false } ? behind : null;

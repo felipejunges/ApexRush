@@ -52,6 +52,9 @@ public sealed class AiDriver
     }
 
     private double _liftWindowTime;
+    private double _truckShift; // 0..1: how far it has moved over for a tow truck
+    private TowTruck? _truck;
+    private int _truckSide;
 
     /// <summary>How long this driver lifts before braking to charge the battery (s); 0 = never does it.</summary>
     public double LiftTime { get; }
@@ -330,6 +333,8 @@ public sealed class AiDriver
                 foreach (var o in cars)
                     if (o != car && race.IsObstacle(o) && Math.Abs(track.SignedDelta(o.TrackS, stuck.TrackS)) < 12)
                         room = Math.Min(room, Math.Abs(lateral - o.Lateral));
+                foreach (var t in race.Trucks)
+                    if (t.OnTrack && Math.Abs(track.SignedDelta(t.TrackS, stuck.TrackS)) < 14) room = Math.Min(room, Math.Abs(lateral - t.Lateral));
                 return room;
             }
 
@@ -401,6 +406,31 @@ public sealed class AiDriver
         var lat = MathUtil.Clamp(track.LineOffsetAt(targetS) + _laneOffset, -maxLane, maxLane);
         if (pitApproach && !pitBlocked)
             lat = track.PitSign * maxLane; // move over toward the pit entry side
+
+        // Tow truck ahead: pass it on the side with more room, whatever the racing line does meanwhile.
+        const double truckRoom = 4;
+        var truck = race.TruckAhead(car, Physics.TruckLookAhead, out var truckGap);
+        if (truck != null)
+        {
+            if (truck != _truck || truckGap > 60)
+            {
+                var intended = track.LineOffsetAt(truck.TrackS) + _laneTarget;
+                _truckSide = intended < truck.Lateral ? -1 : 1;
+            }
+
+            // It changes its lane as well: never stay on a side that has become too narrow.
+            if (truckGap > 5 && truck.Lateral * _truckSide + truckRoom > maxLane + 0.3) _truckSide = truck.Lateral >= 0 ? -1 : 1;
+
+            _truck = truck;
+        }
+
+        _truckShift = MathUtil.MoveTowards(_truckShift, truck != null ? 1 : 0, dt);
+        if (_truckShift > 0 && _truck != null)
+        {
+            var limit = MathUtil.Clamp(_truck.Lateral + _truckSide * truckRoom, -maxLane, maxLane);
+            lat += ((_truckSide < 0 ? Math.Min(lat, limit) : Math.Max(lat, limit)) - lat) * _truckShift;
+        }
+
         var target = track.PointAt(targetS, lat);
         var toTarget = target - car.Position;
         var alpha = MathUtil.WrapAngle(toTarget.Angle - car.Heading);
@@ -467,6 +497,15 @@ public sealed class AiDriver
         // Double yellow: slow enough to get past the stranded car safely (and to stop if the way is blocked).
         if (stuck != null)
             targetSpeed = Math.Min(targetSpeed, Math.Sqrt(Physics.StuckCarPassSpeed * Physics.StuckCarPassSpeed + 2 * decel * Math.Max(0, stuckGap - 30)));
+
+        // Tow truck: go past a standing one slowly, and do not run into the back of it.
+        if (truck != null)
+        {
+            if (truck.Speed < 8)
+                targetSpeed = Math.Min(targetSpeed, Math.Sqrt(Physics.StuckCarPassSpeed * Physics.StuckCarPassSpeed + 2 * decel * Math.Max(0, truckGap - 30)));
+            if (truckGap > 0 && Math.Abs(truck.Lateral - car.Lateral) < 3.2 && truck.Speed < car.Speed)
+                targetSpeed = Math.Min(targetSpeed, Math.Max(Physics.ObstacleRollSpeed, Math.Sqrt(truck.Speed * truck.Speed + 2 * decel * Math.Max(0, truckGap - 12))));
+        }
 
         // Don't run into the back of a slower car we cannot pass yet.
         // The car ahead is treated like a corner: we must be able to slow to its speed before reaching it.

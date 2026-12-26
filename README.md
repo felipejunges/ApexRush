@@ -20,13 +20,14 @@ Pick a track, pick a difficulty, and race. A session should take minutes, not ho
 - **Pit stops:** your crew comes out when you request the stop and needs 10 seconds to get ready. If you forget, it only starts when you drive into the pit lane. Change tyres, add fuel and repair damage. Set the tyres and fuel while driving; once they are done, accelerate to skip the rest of the repairs. The pit lane has a speed limiter.
 - **DRS:** in the DRS zone you can open the rear wing for extra top speed, if you were close enough to the car ahead at the detection line. Braking closes it.
 - **KERS / energy:** harvest energy under braking and deploy it for a power boost, in several modes.
-- **Slipstream:** every fast car leaves a cone of disturbed air behind it. The faster it goes, the closer you are and the better you line up behind it, the bigger the tow. F3 shows the cones.
+- **Slipstream:** every fast car leaves a cone of disturbed air behind it. The faster it goes, the closer you are and the better you line up behind it, the bigger the tow. F3 shows the cones, and a window with everything that affects your speed.
 - **Blue flags:** backmarkers let the leaders through (not under the Virtual Safety Car).
 - **Damage:** contact with cars and walls costs top speed and acceleration until it is repaired in the pits.
 - **Ghost car:** race a see-through copy of your fastest lap, with the live gap to it: the best of all times or of this session only. The menu sets it for practice and qualifying.
 - **Rivalries:** drivers remember who hit them, and attack and defend harder against that car.
 - **Team radio:** your engineer talks to you about the best moment to refuel, gaps, cars nearby, fuel use, tyres and angry rivals. Choose how much: only necessary, normal or everything. The voice is made offline with Flite or eSpeak NG when one of them is installed (on Debian / Ubuntu: `libflite1` or `libespeak-ng1`); otherwise the radio is text only.
-- **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order, and the green flag follows. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The menu sets how easily it comes out: normal, less or none.
+- **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order, and the green flag follows. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The menu sets how easily it comes out: normal, less or none (then only for tow trucks).
+- **Tow trucks:** stuck, too damaged or out of fuel? Stop and press G. Trucks wait beside the track, in openings of the barrier on walled circuits. The nearest free one drives to you at 80 km/h, loads the car and takes it round to your crew. Trucks are solid but do no damage, and the VSC stays out as long as one is on track.
 
 ## Tracks
 

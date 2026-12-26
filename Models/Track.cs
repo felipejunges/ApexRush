@@ -184,6 +184,7 @@ public sealed class Track
         }
 
         FindBrakeBoards();
+        FindTruckPosts();
         if (def.WallMargin > 0 || def.OuterWall) BuildWalls(def.WallMargin, def.OuterWall);
         ComputeBounds();
         GenerateScenery();
@@ -383,7 +384,88 @@ public sealed class Track
         }
     }
 
+    // ---- Tow trucks
+    /// <summary>A lay-by beside the track where a tow truck waits: its lap distance and the side of the track (-1 left, +1 right).</summary>
+    public readonly record struct TruckPost(double S, int Side);
+
+    /// <summary>The posts of the tow trucks, spread round the lap.</summary>
+    public List<TruckPost> TruckPosts { get; } = new();
+
+    /// <summary>Distance between the middle of a parked truck and the edge of the asphalt.</summary>
+    public const double TruckPostOffset = 7.5;
+
+    /// <summary>Depth of a lay-by from the edge of the asphalt; on a walled side the barrier runs round behind it.</summary>
+    private const double LayByDepth = 10;
+
+    /// <summary>A lay-by starts and ends this far (m) before and after its truck.</summary>
+    public const double LayByStart = 16, LayByEnd = 30;
+
+    /// <summary>
+    /// How far the lay-by reaches <paramref name="d"/> metres after its truck, from the edge of the asphalt; <paramref name="margin"/> outside
+    /// of it. Both ends are slanted, the exit gently, so that cars slide along the barrier and the truck can drive out.
+    /// </summary>
+    public static double LayByReach(double d, double margin)
+    {
+        var share = d < 0 ? (d + LayByStart) / 9 : (LayByEnd - d) / 18;
+        return margin + (LayByDepth - margin) * Math.Clamp(share, 0, 1);
+    }
+
+    /// <summary>
+    /// One post about every 700 m, near an even spacing. It must be clear of the rest of the track, the pit lane, the
+    /// crossing and the distance boards; preferred are straight parts, sides without a barrier, and the pit side, where the trucks drive.
+    /// </summary>
+    private void FindTruckPosts()
+    {
+        var count = Math.Clamp((int)Math.Round(Length / 700), 3, 8);
+        var spacing = Length / count;
+        for (var k = 0; k < count; k++)
+        {
+            var ideal = WrapS(PitExitS + (k + 0.5) * spacing);
+            var best = double.MaxValue;
+            TruckPost post = default;
+            for (var off = -0.45 * spacing; off <= 0.45 * spacing; off += 6)
+                foreach (var side in new[] { PitSign, -PitSign })
+                {
+                    var s = WrapS(ideal + off);
+                    var bend = 0.0;
+                    for (var d = -LayByStart; d <= LayByEnd; d += 4) bend = Math.Max(bend, Math.Abs(Curvature[Wrap((int)((s + d) / Spacing))]));
+                    var score = Math.Abs(off) / spacing + bend * 40 + (side == PitSign ? 0 : 0.2) + (HasWallOn(side) ? 0.5 : 0);
+                    if (score >= best || !IsRoomForTruck(s, side)) continue;
+                    best = score;
+                    post = new TruckPost(s, side);
+                }
+
+            if (best < double.MaxValue) TruckPosts.Add(post);
+        }
+    }
+
+    private bool IsRoomForTruck(double s, int side)
+    {
+        if ((HasBridge || HasLevelCrossing) && (Math.Abs(SignedDelta(s, BridgeS)) < 80 || Math.Abs(SignedDelta(s, UnderS)) < 80)) return false;
+        foreach (var b in BrakeBoards)
+            if (b.Side == side && SignedDelta(b.S, s) is > -LayByStart - 5 and < LayByEnd + 5) return false;
+        for (var d = -LayByStart; d <= LayByEnd; d += 5)
+        {
+            var back = PointAt(s + d, side * (HalfWidth + LayByReach(d, 2.5) + 1));
+            if (DistanceToCentre(back) < HalfWidth + LayByReach(d, 2.5) - 0.5 || DistanceToPitLane(back) < 14) return false;
+        }
+
+        return true;
+    }
+
     // ---- Barriers (street circuits)
+    private bool HasWallOn(int side) => Definition.OuterWall ? side == OuterSide : Definition.WallMargin > 0;
+
+    /// <summary>Outside of the loop: the side whose normal points away from the centre on most of the lap.</summary>
+    private int OuterSide
+    {
+        get
+        {
+            var centre = new Vec2(Points.Average(p => p.X), Points.Average(p => p.Y));
+            return Enumerable.Range(0, Count).Sum(i => Vec2.Dot(Points[i] - centre, Normals[i])) >= 0 ? 1 : -1;
+        }
+    }
+
     public bool HasWalls { get; private set; }
 
     /// <summary>Lateral offset of the wall face at each sample, on the left (-) and right (+) side; NaN where there is no wall.</summary>
@@ -397,16 +479,14 @@ public sealed class Track
     /// <summary>
     /// Walls <paramref name="margin"/> metres beyond both edges (only the outer one with <paramref name="outerOnly"/>). On the pit side the pit wall (between the track and the
     /// pit lane) takes over, with openings where the pit road leaves and rejoins the track. No wall where it would
-    /// stand on another part of the track (sections running side by side).
+    /// stand on another part of the track (sections running side by side). It runs round behind the lay-bys of the tow trucks.
     /// </summary>
     private void BuildWalls(double margin, bool outerOnly)
     {
         HasWalls = true;
         var left = WallLeft = new double[Count];
         var right = WallRight = new double[Count];
-        // Outside of the loop: the side whose normal points away from the centre on most of the lap.
-        var centre = new Vec2(Points.Average(p => p.X), Points.Average(p => p.Y));
-        var outer = Enumerable.Range(0, Count).Sum(i => Vec2.Dot(Points[i] - centre, Normals[i])) >= 0 ? 1 : -1;
+        var outer = OuterSide;
         for (var i = 0; i < Count; i++)
         {
             var s = SignedS(i * Spacing);
@@ -418,6 +498,9 @@ public sealed class Track
                     continue;
                 }
                 var lat = side * (HalfWidth + margin);
+                foreach (var post in TruckPosts)
+                    if (post.Side == side && SignedDelta(i * Spacing, post.S) is > -LayByStart and < LayByEnd and var d)
+                        lat = side * (HalfWidth + LayByReach(d, margin));
                 if (side == PitSign && s > PitEntryS - 6 && s < PitExitS + 6)
                     lat = s > PitLaneStartS - 8 && s < PitLaneEndS + 8 ? side * PitWallOffset : double.NaN;
                 if (!double.IsNaN(lat))

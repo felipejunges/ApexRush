@@ -37,8 +37,8 @@ public enum PitPhase
     /// <summary>Leaving the box towards the pit exit.</summary>
     ToExit,
 
-    /// <summary>Towed to the box after getting stuck with another car: held there for the tow penalty.</summary>
-    TowPenalty,
+    /// <summary>On the bed of its tow truck, all the way round to the box (<see cref="TowTruck"/>).</summary>
+    OnTruck,
 
     /// <summary>Parked in the garage during practice / qualifying, waiting to go out.</summary>
     Garage
@@ -260,11 +260,34 @@ public static class Physics
     /// <summary>...but up to this long (s) while a waved-by lapped car on track has not passed the leader yet.</summary>
     public const double VscWaveByMaxTime = 90;
 
-    /// <summary>The tow truck reaches a car this many seconds after the driver called it.</summary>
-    public const double TowDelay = 6;
+    // Tow truck
+    /// <summary>Top speed of the tow truck (m/s): 80 km/h.</summary>
+    public const double TruckSpeed = 80 / 3.6;
 
-    /// <summary>Tow time: held in the box for this many times the time the car would have needed to drive there.</summary>
-    public const double TowPenaltyFactor = 1.5;
+    public const double TruckAcceleration = 3.5;
+    public const double TruckBrake = 5;
+
+    /// <summary>Cornering of the tow truck (m/s²).</summary>
+    public const double TruckLateral = 6;
+
+    /// <summary>Winching a car onto the bed, and off it in the pit box (s).</summary>
+    public const double TruckLoadTime = 5;
+
+    public const double TruckUnloadTime = 2.5;
+
+    /// <summary>A truck that has delivered its car is back at its post, free for the next one, after this long (s).</summary>
+    public const double TruckReturnTime = 20;
+
+    /// <summary>A truck that stands this long (s) without a reason is stuck: it disappears and comes back when the track is free.</summary>
+    public const double TruckStuckTime = 4;
+
+    /// <summary>Share of a collision's push that the truck takes; the car takes the rest.</summary>
+    public const double TruckPushShare = 0.15;
+
+    public const double TruckKnockFriction = 6;
+
+    /// <summary>The computer drivers move over for a truck this far ahead (m).</summary>
+    public const double TruckLookAhead = 90;
 
     /// <summary>The tow truck can only be called with the car (almost) stopped, m/s.</summary>
     public const double TowRequestSpeed = 3;
@@ -824,7 +847,7 @@ public sealed class Car
     /// <summary>The crew gets ready while a stop is requested and stays out until the car leaves; otherwise it goes back in.</summary>
     public void UpdateCrew(double dt)
     {
-        var called = PitRequested || TowRequested || Pit is PitPhase.ToBox or PitPhase.TowPenalty or PitPhase.Service;
+        var called = PitRequested || TowRequested || Pit is PitPhase.ToBox or PitPhase.OnTruck or PitPhase.Service;
         var working = Pit == PitPhase.Service && PitTimer >= CrewDelay && PitDuration - PitTimer > Physics.CrewStepTime;
         CrewAtCar = MathUtil.MoveTowards(CrewAtCar, working ? 1 : 0, dt / Physics.CrewStepTime);
         if (called) CrewReady = Math.Min(1, CrewReady + dt / Physics.CrewReadyTime);
@@ -869,9 +892,6 @@ public sealed class Car
     /// <summary>The driver called the tow truck (stuck, too damaged or out of fuel): it takes the car to its box.</summary>
     public bool TowRequested { get; set; }
 
-    /// <summary>Race time the tow truck was called.</summary>
-    public double TowCalledAt { get; set; }
-
     /// <summary>Out of fuel: the engine has stopped and the car only coasts (mechanics still push it down the pit lane; the cool-down lap is spared).</summary>
     public bool EngineStopped => Fuel <= 0 && !InPitLane && !Finished;
 
@@ -898,16 +918,13 @@ public sealed class Car
         }
     }
 
-    /// <summary>Tow time to sit out in the box before the crew can work on the car (s).</summary>
-    public double TowPenaltyTime { get; set; }
-
     /// <summary>Times this car was towed.</summary>
     public int Tows { get; set; }
 
     /// <summary>The tow moved the car along the lap up to this race distance: laps that include it are not timed.</summary>
     public double UntimedUntil { get; set; } = double.NegativeInfinity;
 
-    /// <summary>Race distance where the car got stuck before its tow: it is classified there until the penalty has been served.</summary>
+    /// <summary>Race distance where the car got stuck before its tow: it is classified there until the truck has it in its box.</summary>
     public double TowedFrom { get; set; }
 
     /// <summary>Laps completed when the car last left the pit lane (0: still on its first stint).</summary>
@@ -1044,7 +1061,7 @@ public sealed class Car
 
     public void Update(double dt, Track track, bool raceStarted)
     {
-        if (Pit is PitPhase.Service or PitPhase.Garage or PitPhase.TowPenalty)
+        if (Pit is PitPhase.Service or PitPhase.Garage or PitPhase.OnTruck)
         {
             Speed = 0;
             StopSliding();

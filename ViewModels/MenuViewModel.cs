@@ -202,7 +202,7 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscLess;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscNone;
 
-    public string VscHint => IsVscNone ? "Never comes out. Drive past stopped cars with care."
+    public string VscHint => IsVscNone ? "Only while a tow truck is on track. Drive past stopped cars with care."
         : IsVscLess ? $"Only when a car is stopped on track for {Physics.VscLessStopTime:0} s, or {Physics.VscLessSpinningCars} cars spin at once."
         : $"When a car is stopped on track for {Physics.VscStopTime:0.#} s, or {Physics.VscSpinningCars} cars spin at once.";
 
