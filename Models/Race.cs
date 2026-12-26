@@ -1547,8 +1547,8 @@ public sealed class Race
     /// Virtual safety car. It comes out when a car (still racing, on track) has been stopped for more than
     /// <see cref="Physics.VscStopTime"/> s, or when <see cref="Physics.VscSpinningCars"/> or more cars have spun round on
     /// track at the same time (turned more than 90° away from the direction of the track). <see cref="RaceSettings.Vsc"/>
-    /// raises both limits, or switches it off.
-    /// <para>Danger: while any car on track is stopped or spun round, every car is held to <see cref="Physics.VscSpeed"/>
+    /// raises both limits, or switches it off. A car limping round on three wheels (<see cref="Car.HasLostWheel"/>) brings it out at once.
+    /// <para>Danger: while any car on track is stopped, spun round or missing a wheel, every car is held to <see cref="Physics.VscSpeed"/>
     /// (slowing down to it gradually), runs single file (<see cref="AiDriver"/>) and keeps its place.</para>
     /// <para>Ordering: once the track is clear only the leader is held to the limit. The others close up behind it, in the
     /// order marked when the VSC came out (<see cref="UpdateVscOrder"/>), for at most <see cref="Physics.VscOrderMaxTime"/> s.
@@ -1566,13 +1566,14 @@ public sealed class Race
 
         // Danger: a car stopped on the track. A long stop (or several cars spinning at once) is a new incident.
         var danger = false;
-        Car? stoppedCar = null;
+        Car? stoppedCar = null, threeWheeled = null;
         foreach (var c in Cars)
         {
             var stopped = !c.Finished && !c.InPitLane && (c.Stranded || c.Velocity.Length < Physics.VscStopSpeed); // sliding backwards is not stopped
             var before = c.StoppedTimer;
             c.StoppedTimer = stopped ? c.StoppedTimer + dt : 0;
             danger |= stopped;
+            if (c.HasLostWheel && !c.Finished && !c.InPitLane) threeWheeled ??= c; // limping: dangerous until it is in the pit lane
             if (enabled && before <= stopTime && c.StoppedTimer > stopTime) stoppedCar = c;
         }
         // A real spin: the car ends up turned more than 90° away from the direction of the track (a brief yaw kick
@@ -1589,21 +1590,23 @@ public sealed class Race
         var pileUp = enabled && spinning >= spinningCars && _spinningCars < spinningCars;
         _spinningCars = spinning;
 
-        if (stoppedCar != null || pileUp)
+        if (stoppedCar != null || pileUp || enabled && threeWheeled != null && _vsc == VscPhase.None)
         {
             if (_vsc == VscPhase.None)
             {
                 VscCount++;
                 ClearVscOrder(); // UpdateVscOrder marks the running order; cars stopped on track are left out
                 _vscWaveBy.Clear();
-                var why = pileUp ? "cars spinning" : stoppedCar!.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track";
-                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking except stopped cars", Color.FromRgb(255, 210, 40), 4);
+                var why = pileUp ? "cars spinning"
+                    : stoppedCar != null ? stoppedCar.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track"
+                    : threeWheeled!.IsPlayer ? "you have lost a wheel" : $"{threeWheeled.Name} has lost a wheel";
+                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking except stopped or three-wheeled cars", Color.FromRgb(255, 210, 40), 4);
             }
             _vscSince = Time;
             if (_vsc == VscPhase.None) _vsc = VscPhase.Danger;
         }
 
-        danger |= spinning > 0;
+        danger |= spinning > 0 || threeWheeled != null;
         if (danger) _vscDangerAt = Time;
         if (danger && (_vsc is VscPhase.Ordering or VscPhase.Ending))
         {
@@ -2243,34 +2246,33 @@ public sealed class Race
 
     public int PositionOf(Car car) => Standings.IndexOf(car) + 1;
 
-    /// <summary>Approximate time gap (s) between a car and the leader.</summary>
     /// <summary>
-    /// Time gap of <paramref name="car"/> to the player: negative when it is ahead, positive when behind.
+    /// Time gap of <paramref name="car"/> to <paramref name="to"/>: negative when it is ahead, positive when behind.
     /// Measured as the time between both cars passing the same point. NaN when not known yet.
     /// </summary>
-    public double GapToPlayer(Car car)
+    public double TimeGap(Car car, Car to)
     {
-        var p = Player;
-        if (car == p || State == RaceState.Countdown) return double.NaN;
-        if (car.Finished && p.Finished && car.FinishLaps == p.FinishLaps) return car.FinishTime - p.FinishTime;
+        if (car == to || State == RaceState.Countdown) return double.NaN;
+        if (car.Finished && to.Finished && car.FinishLaps == to.FinishLaps) return car.FinishTime - to.FinishTime;
         var dc = ClassifiedDistance(car);
-        var dp = ClassifiedDistance(p);
-        return dc >= dp
-            ? -(Time - car.TimeAtProgress(dp))
-            : Time - p.TimeAtProgress(dc);
+        var dt = ClassifiedDistance(to);
+        return dc >= dt
+            ? -(Time - car.TimeAtProgress(dt))
+            : Time - to.TimeAtProgress(dc);
     }
 
-    /// <summary>Standings text relative to the player: "-1.4" (ahead), "+0.8" (behind), or whole laps.</summary>
-    public string GapToPlayerText(Car car)
+    /// <summary>Standings text relative to <paramref name="to"/> (the player or the leader): "-1.4" (ahead), "+0.8" (behind), or whole laps.</summary>
+    public string TimeGapText(Car car, Car to)
     {
-        if (car == Player) return "--";
-        var laps = LapsBetween(car, Player);
+        if (car == to) return "--";
+        var laps = LapsBetween(car, to);
         if (laps != 0) return $"{(laps > 0 ? "-" : "+")}{Math.Abs(laps)} lap{(Math.Abs(laps) > 1 ? "s" : "")}";
-        var gap = GapToPlayer(car);
+        var gap = TimeGap(car, to);
         if (double.IsNaN(gap)) return "--";
         return gap < 0 ? $"-{-gap:0.0}" : $"+{gap:0.0}";
     }
 
+    /// <summary>Results: finishing time of the winner, gap to it for the others.</summary>
     public string GapText(Car car)
     {
         var leader = Standings[0];

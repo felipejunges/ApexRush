@@ -68,6 +68,7 @@ public static class KeyboardGuide
             ["0"] = new(Group.View, "Worse weather", "Only with \"God mode\" track conditions: one stage worse (sunny, cloudy, light rain, rain, thunderstorm)", "Sky -"),
             ["H"] = new(Group.View, "Hints", "Show / hide the corner braking hints"),
             ["Y"] = new(Group.View, "Tyre heat & wear", "What heats, cools and wears your tyres at this moment. Steps through: none, both, only the window (by cause), only the bar below the car (total heat: right heats, left cools)", "Heat"),
+            ["L"] = new(Group.View, "Leaderboard gaps", "Race standings: time gaps to you or to the leader", "Gaps"),
             ["V"] = new(Group.View, "Ghost", "Ghost car and the gap to it: your fastest lap of all times on this track, your fastest of this session, or none (the menu sets it for practice / qualifying)"),
             ["B"] = new(Group.View, "Team radio", "How much your engineer talks: only necessary, normal, everything, off. The voice itself is switched in the menu", "Radio"),
             ["Plus"] = new(Group.View, "More radio", "The engineer talks more: off, only necessary, normal, everything (also numpad +)", "Radio +"),

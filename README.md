@@ -52,6 +52,7 @@ Map data © OpenStreetMap contributors, under the ODbL.
 | 9 / 0 | Better / worse weather ("God mode" track conditions only) |
 | H | Corner hints on / off |
 | Y | Tyre heat and wear at this moment: none, window (by cause) and bar below the car (total heat), only the window, only the bar |
+| L | Standings: time gaps to you or to the leader |
 | V | Ghost: best lap of all times, best of this session, or none |
 | B | Team radio: only necessary, normal, everything, off |
 | + / - | The engineer talks more / less |

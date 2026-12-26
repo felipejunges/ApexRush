@@ -26,6 +26,7 @@ public sealed class RaceCanvas : Control
     private readonly HashSet<Key> _keys = new();
     private bool _showCornerHints = true;
     private TyreWorkView _tyreWorkView;
+    private bool _gapsToLeader; // L key: the standings show the gaps to the leader, not to the player
 
     /// <summary>What the Y key shows of the player's tyre heat and wear, in the order it steps through.</summary>
     private enum TyreWorkView { None, Both, Window, Bar }
@@ -229,6 +230,9 @@ public sealed class RaceCanvas : Control
                 break;
             case Key.Y when !repeat:
                 _tyreWorkView = (TyreWorkView)(((int)_tyreWorkView + 1) % 4); // no message: the user wants a silent toggle
+                break;
+            case Key.L when !repeat:
+                _gapsToLeader = !_gapsToLeader; // no message: the column heading shows it
                 break;
             case Key.V when !repeat:
                 var rec = _race.Ghost;
@@ -1093,6 +1097,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, race.FlagOut ? "CHEQUERED FLAG" : "STANDINGS", x + 12, 18, 12, race.FlagOut ? Hud.Yellow : Hud.Grey, true);
         Text(ctx, "LAP", x + 130, 19, 10, Hud.Grey, true, TextAlign.Center);
         Text(ctx, "STINT", x + 146, 19, 10, Hud.Grey, true); // tyre and laps since the last pit stop
+        Text(ctx, _gapsToLeader ? "TO LEADER" : "TO YOU", x + width - 12, 19, 10, Hud.Grey, true, TextAlign.Right);
         var leaderLap = race.Standings.Count > 0 ? race.CurrentLap(race.Standings[0]) : 1;
         for (var i = 0; i < race.Standings.Count; i++)
         {
@@ -1111,9 +1116,9 @@ public sealed class RaceCanvas : Control
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
             else if (c.DrsOpen) Text(ctx, "DRS", x + 184, y, 11, Hud.Cyan, true);
-            var gap = race.GapToPlayer(c);
-            var close = Math.Abs(gap) <= Race.DrsGapSeconds; // within DRS range: highlight
-            Text(ctx, race.GapToPlayerText(c), x + width - 12, y, 12, close ? Hud.White : Hud.Grey, close, TextAlign.Right);
+            var close = Math.Abs(race.TimeGap(c, race.Player)) <= Race.DrsGapSeconds; // within DRS range of the player: highlight (also with the gaps to the leader)
+            var gap = _gapsToLeader && i == 0 ? "Leader" : race.TimeGapText(c, _gapsToLeader ? race.Standings[0] : race.Player);
+            Text(ctx, gap, x + width - 12, y, 12, close ? Hud.White : Hud.Grey, close, TextAlign.Right);
         }
     }
 
