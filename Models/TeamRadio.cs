@@ -251,6 +251,7 @@ public sealed class TeamRadio
                 else if (NeedsWork(p)) Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. A stop is cheaper now, box if you can.", 0, Kind.Urgent);
                 else Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. Hold your place, the battery is charging.", 0, Kind.Urgent);
             }
+            else if (!_vscOn) Say(RadioLevel.Necessary, "green", $"GREEN FLAG! GREEN GREEN GREEN!!!", 0, Kind.Urgent);
         }
         if (_race.VscOrdering && !_vscOrdering && !p.InPitLane && !p.Stranded)
         {

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 
 namespace ApexRush.Models;
 
@@ -213,6 +214,35 @@ public sealed class AiDriver
         if (ahead != null && !race.VscMayPass(car, ahead) && Math.Abs(ahead.Lateral - car.Lateral) < 2.8 && aheadGap < followRoom)
             speed = Math.Min(speed, ahead.Speed - 1 - (followRoom - aheadGap) * 0.3);
         return Math.Max(speed, 0);
+    }
+
+    // Pit exit
+    private bool _joining; // out of the pits, not yet among the others
+    private double _roomForExit; // 0..1: how far it has moved over for a car coming out of the pits
+
+    /// <summary>Out of the pits: along the exit line, then on beside the edge while faster cars come from behind (on the straight only).</summary>
+    private bool StayAtPitExit(Car car, Track track, IReadOnlyList<Car> cars)
+    {
+        if (car.OnPitExit) return _joining = true;
+        if (!_joining) return false;
+        var past = track.SignedS(car.TrackS) - track.PitExitLineEndS;
+        _joining = past is >= 0 and < 120 && track.LineRadius[track.Wrap(car.TrackIndex + 20)] > 200 && track.LineRadius[car.TrackIndex] > 200 &&
+                   cars.Any(o => o != car && !o.InPitLane && o.GhostTimer <= 0 && track.SignedDelta(car.TrackS, o.TrackS) is > -7 and var gap &&
+                                 gap < 8 + Math.Max(0, o.Speed - car.Speed) * 2.5);
+        if (_joining) return true;
+        _laneOffset = car.Lateral - track.LineOffsetAt(car.TrackS); // from here over to the racing line, gradually
+        return false;
+    }
+
+    /// <summary>A car is coming out of the pits just ahead or alongside: the lane beside the exit line belongs to it.</summary>
+    private static bool PitExitBusy(Car car, Track track, IReadOnlyList<Car> cars)
+    {
+        var s = track.SignedS(car.TrackS);
+        if (s < track.PitExitLineStartS - 160 || s > track.PitExitLineEndS) return false;
+        foreach (var o in cars)
+            if (o != car && (o.OnPitExit || o.Pit == PitPhase.ToExit && track.SignedS(o.TrackS) > track.PitLaneEndS - 30) &&
+                track.SignedDelta(o.TrackS, car.TrackS) is > -10 and < 160) return true;
+        return false;
     }
 
     // Stuck: back out, then drive on; again, a bit further, when that was not enough.
@@ -486,6 +516,16 @@ public sealed class AiDriver
         var lat = MathUtil.Clamp(track.LineOffsetAt(targetS) + _laneOffset, -maxLane, maxLane);
         if (pitApproach && !pitBlocked)
             lat = track.PitSign * maxLane; // move over toward the pit entry side
+
+        // Pit exit: a car coming out keeps to its lane beside the line, the others leave that lane free.
+        var leavingPits = StayAtPitExit(car, track, cars);
+        _roomForExit = MathUtil.MoveTowards(_roomForExit, !leavingPits && PitExitBusy(car, track, cars) ? 1 : 0, dt);
+        if (leavingPits) lat = track.PitExitPath(track.SignedS(targetS));
+        else if (_roomForExit > 0)
+        {
+            var free = track.HalfWidth - Track.PitExitLineOffset - 1.5; // on the pit side
+            lat -= track.PitSign * Math.Max(0, lat * track.PitSign - free) * _roomForExit;
+        }
         var target = track.PointAt(targetS, lat);
         var toTarget = target - car.Position;
         var alpha = MathUtil.WrapAngle(toTarget.Angle - car.Heading);

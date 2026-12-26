@@ -192,6 +192,9 @@ public static class Physics
     /// <summary>A computer driver stopped on track this long (s) without touching anything (cars waiting for each other) is stranded too.</summary>
     public const double GridlockTime = 10;
 
+    /// <summary>How fast a car that is about to cross the pit exit line is turned along it (rad/s).</summary>
+    public const double PitExitLineTurn = 1.8;
+
     // Reverse gear (nobody puts a stuck car back on the track: it has to drive out by itself, or be towed)
     /// <summary>Top speed in reverse (m/s, about 30 km/h).</summary>
     public const double ReverseTopSpeed = 8;
@@ -840,6 +843,9 @@ public sealed class Car
     public bool PitRequested { get; set; }
     public PitPhase Pit { get; set; } = PitPhase.None;
     public bool InPitLane => Pit != PitPhase.None;
+
+    /// <summary>Out of the pit lane, but still beside the pit exit line, which it cannot cross (<see cref="Race.HoldBehindPitExitLine"/>).</summary>
+    public bool OnPitExit { get; set; }
     public int PitBox { get; set; }
 
     /// <summary>Time in the box before the crew can start: what it still needed to get ready when the car stopped.</summary>
@@ -876,6 +882,7 @@ public sealed class Car
     public double? NextFuelTarget { get; set; }
     public double PitTimer { get; set; }
     public double PitDuration { get; set; }
+    /// <summary>Above 0: nothing collides with the car. Only finished cars (cool-down lap) are ghosts.</summary>
     public double GhostTimer { get; set; }
 
     /// <summary>Speed limit imposed from outside (virtual safety car); infinity when racing normally.</summary>
@@ -1102,7 +1109,7 @@ public sealed class Car
         if (InPitLane || EngineStopped || LostControl) Reverse = false;
         if (InPitLane) ReverseSpeed = 0;
 
-        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral);
+        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral) && !track.OnPitExitRoad(TrackS, Lateral);
         var massFactor = 1 + 0.12 * Fuel;
         var maxLat = MaxLateral(OffTrack);
 
@@ -1408,6 +1415,7 @@ public sealed class Car
         TrackS = track.WrapS(s);
         Lateral = lateral;
         Progress = progress;
+        OnPitExit = false;
         OffTrack = false; // not updated while the car stands in its box
         Speed = 0;
         StopSliding();

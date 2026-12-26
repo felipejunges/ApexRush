@@ -453,7 +453,7 @@ public static class TrackLibrary
                 (-300, 300), (250, -250)),                         // diagonal through the junction
             HasLevelCrossing = true,
             GrassColor = Color.FromRgb(120, 105, 75), SceneryColor = Color.FromRgb(90, 90, 95),
-            Scenery = SceneryKind.Buildings, FuelBurn = 0.79, RaceSpeed = 57, PitSide = -1, WallMargin = 2.5,
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.79, RaceSpeed = 57, PitSide = 1, WallMargin = 2.5,
             PitEntryBefore = 310 // on the diagonal after the junction, before the last corner
         },
     };

@@ -160,6 +160,7 @@ public sealed class Track
         PitBoxesStartS = entryOnStraight + PitTransition + 15;
         PitExitS = Math.Min(160, straightAfter * 0.7);
         PitOffset = PitSign * (HalfWidth + 9);
+        PitExitLineEndS = PitExitS + Math.Clamp(straightAfter - PitExitS, 40, 100);
         PitBoxCount = Math.Max(1, (int)((PitLaneEndS - PitBoxesStartS - 15) / PitBoxSpacing));
 
         if (def.HasBridge || def.HasLevelCrossing) FindCrossover(def.HasBridge);
@@ -584,10 +585,39 @@ public sealed class Track
     public double PitRoadLateral(double s, double laneLateral)
     {
         var edgeIn = PitSign * (HalfWidth - 1.0);
-        var edgeOut = PitSign * (HalfWidth - 1.5);
+        var edgeOut = PitSign * (HalfWidth - ExitLaneOffset);
         if (s < PitLaneStartS) return edgeIn + (laneLateral - edgeIn) * SmoothStep((s - PitEntryS) / PitTransition);
         if (s > PitLaneEndS) return laneLateral + (edgeOut - laneLateral) * SmoothStep((s - PitLaneEndS) / PitTransition);
         return laneLateral;
+    }
+
+    // ---- Pit exit: a solid line keeps the cars that come out of the pits on the pit side of the track, beside the racing cars.
+    /// <summary>A car leaving the pits drives this far (m) inside the edge of the track until the line ends.</summary>
+    private const double ExitLaneOffset = 1.8;
+
+    /// <summary>Distance (m) of the pit exit line from the edge of the track.</summary>
+    public const double PitExitLineOffset = 3.9;
+
+    /// <summary>The driver takes over here (signed distance from the start line): out of the pit lane, but still clear of the track.</summary>
+    public double PitReleaseS => PitExitS - 22;
+
+    /// <summary>The pit exit line begins at the end of the pit wall...</summary>
+    public double PitExitLineStartS => PitLaneEndS + 8;
+
+    /// <summary>...and ends here, on the straight: from here on the car may join the others.</summary>
+    public double PitExitLineEndS { get; }
+
+    /// <summary>Lateral offset of the way out of the pits: the pit road, then the lane between the line and the edge of the track.</summary>
+    public double PitExitPath(double s) => PitRoadLateral(Math.Min(s, PitExitS), PitDriveLateral);
+
+    /// <summary>Lateral offset of the pit exit line at signed position <paramref name="s"/>.</summary>
+    public double PitExitLineLateral(double s) => PitExitPath(s) - PitSign * (PitExitLineOffset - ExitLaneOffset);
+
+    /// <summary>On the asphalt of the pit road where it rejoins the track (not off the track).</summary>
+    public bool OnPitExitRoad(double s, double lateral)
+    {
+        s = SignedS(s);
+        return s > PitLaneEndS && s < PitExitS && lateral * PitSign > 0 && Math.Abs(lateral) < Math.Abs(PitRoadLateral(s, PitOffset)) + 4;
     }
 
     /// <summary>Signed position of the centre of pit box <paramref name="slot"/>.</summary>

@@ -31,6 +31,8 @@ public sealed class TrackVisual
     private readonly Geometry _pitBoxes;
     private readonly Geometry _pitWall;
     private readonly Geometry _pitEntryLine;
+    private readonly Geometry _pitExitLine;
+    private readonly IPen _pitExitPen = new ImmutablePen(Brushes.White, 0.4);
     private readonly IPen _pitWallPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(200, 200, 205)), 1.2);
     private readonly IPen _pitEntryPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.6);
     private readonly IPen _playerBoxPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.5);
@@ -144,6 +146,10 @@ public sealed class TrackVisual
             Line(g, track.PointAt(track.PitBoxS(0) - Track.PitBoxSpacing / 2, off),
                 track.PointAt(track.PitBoxS(0) - Track.PitBoxSpacing / 2 + track.PitBoxCount * Track.PitBoxSpacing, off));
         }
+
+        // Exit line: cars coming out of the pits cannot cross it.
+        _pitExitLine = Polyline(i => track.PointAt(track.PitExitLineStartS + i * 2, track.PitExitLineLateral(track.PitExitLineStartS + i * 2)),
+            (int)((track.PitExitLineEndS - track.PitExitLineStartS) / 2) + 1, false);
 
         // Entry gate: dashed line along the track edge where cars may turn into the pit road.
         _pitEntryLine = new StreamGeometry();
@@ -310,6 +316,7 @@ public sealed class TrackVisual
         ctx.DrawGeometry(Brushes.Black, null, _checkerBlack);
         ctx.DrawGeometry(null, _markPen, _gridMarks);
         ctx.DrawGeometry(null, _pitEntryPen, _pitEntryLine);
+        ctx.DrawGeometry(null, _pitExitPen, _pitExitLine);
         if (tr.HasWalls)
         {
             using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_wallShadows, WallShadowColor));

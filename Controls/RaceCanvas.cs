@@ -1106,7 +1106,7 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{lap}", x + 130, y + 1, 11, lap < leaderLap ? Hud.Grey : Hud.White, false, TextAlign.Center); // grey: lapped
             Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true);
             Text(ctx, $"{c.LapsSincePit}", x + 160, y + 1, 11, Hud.Grey); // laps since the last pit stop
-            if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Red, true);
+            if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Orange, true);
             else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
@@ -1133,6 +1133,7 @@ public sealed class RaceCanvas : Control
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
             Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
             var (tag, tagBrush) = c.Pit == PitPhase.Garage ? ("PIT", Hud.Grey)
+                : c.Pit == PitPhase.TowPenalty ? ("TOW", Hud.Orange)
                 : c.InPitLane ? ("PIT", Hud.Yellow)
                 : c.Finished ? ("FIN", Hud.White)
                 : !c.LapValid ? ("OUT", Hud.Grey)

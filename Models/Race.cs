@@ -696,6 +696,7 @@ public sealed class Race
 
             var prevS = car.TrackS;
             var crossed = car.UpdateTrackPosition(Track);
+            HoldBehindPitExitLine(car, dt);
             HitWalls(car);
             car.RecordCheckpoints(Time);
             UpdateDrs(car, prevS);
@@ -1119,22 +1120,55 @@ public sealed class Race
                 break;
             case PitPhase.ToExit:
             {
-                if (s >= Track.PitExitS - 1)
+                if (s >= Track.PitReleaseS)
                 {
-                    car.Pit = PitPhase.None;
+                    car.Pit = PitPhase.None; // solid from here on, still beside the track
+                    car.OnPitExit = true;
                     car.StintStartLap = car.LapsCompleted;
-                    car.GhostTimer = 1.5;
+                    if (car.IsPlayer && car.Ai == null)
+                        Message($"Pit exit - stay {Track.PitSideText} of the white line until it ends", Color.FromRgb(255, 220, 80), 3);
                     return;
                 }
 
                 var lateralAt = (double ss) => ss - boxS < 12 && ss < Track.PitLaneEndS
                     ? Track.PitDriveLateral + (Track.PitBoxLateral - Track.PitDriveLateral) * Math.Clamp(1 - (ss - boxS) / 12, 0, 1)
-                    : Track.PitRoadLateral(ss, Track.PitDriveLateral);
+                    : Track.PitExitPath(ss);
                 SteerAlong(car, s, lateralAt);
                 SetSpeed(car, Physics.PitSpeedLimit);
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// The pit exit line: a car coming out of the pits cannot cross it. It is held on its side and turned along the line, without losing
+    /// speed. Only a car that has been hit and spins may be thrown over it. The cars on the track are free to cross it.
+    /// </summary>
+    private void HoldBehindPitExitLine(Car car, double dt)
+    {
+        if (!car.OnPitExit) return;
+        var s = Track.SignedS(car.TrackS);
+        if (car.InPitLane || s > Track.PitExitLineEndS || s < Track.PitExitLineStartS - 10)
+        {
+            car.OnPitExit = false;
+            return;
+        }
+
+        if (car.LostControl) return;
+        var side = Track.PitSign;
+        var along = (Track.PointAt(s + 2, Track.PitExitLineLateral(s + 2)) - Track.PointAt(s, Track.PitExitLineLateral(s))).Normalized();
+        var room = (car.Lateral - Track.PitExitLineLateral(s)) * side - Physics.CarRadius;
+        // Turn it along the line just in time.
+        var towardsLine = MathUtil.WrapAngle(along.Angle - car.Heading) * side;
+        if (!car.InReverse && towardsLine is > 0 and < Math.PI / 2 &&
+            room < car.Speed * towardsLine * towardsLine / (2 * Physics.PitExitLineTurn))
+            car.Heading = MathUtil.WrapAngle(car.Heading + side * Math.Min(towardsLine, Physics.PitExitLineTurn * dt));
+        if (room >= 0) return;
+        car.Position -= Track.Normals[car.TrackIndex] * (side * room);
+        car.Lateral -= side * room;
+        var across = along.Perp * side; // away from the track
+        var sliding = Vec2.Dot(car.Knock, across);
+        if (sliding < 0) car.Knock -= across * sliding;
     }
 
     private void SteerAlong(Car car, double s, Func<double, double> lateralAt)
@@ -2043,23 +2077,6 @@ public sealed class Race
     private void ResolveCollisions()
     {
         foreach (var c in Cars) c.LastVelocity = c.Velocity; // before any impact: tells who drove into whom
-
-        // A ghost (pit exit, unstuck) only becomes solid again once it is clear of every other car:
-        // never materialise inside, or right in front of, someone.
-        foreach (var g in Cars)
-        {
-            if (g.GhostTimer <= 0 || g.GhostTimer > 0.1 || g.InPitLane) continue;
-            foreach (var o in Cars)
-            {
-                if (o == g || o.InPitLane) continue;
-                var d = (o.Position - g.Position).Length;
-                if (d < 7 || d < 25 && Vec2.Dot(g.Position - o.Position, o.Forward) > 0 && o.Speed > g.Speed + 8)
-                {
-                    g.GhostTimer = 0.1;
-                    break;
-                }
-            }
-        }
 
         // Each car is approximated by two circles (front and rear axle).
         const double r = Physics.CarRadius;
