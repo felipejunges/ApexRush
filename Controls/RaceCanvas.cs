@@ -1518,7 +1518,7 @@ public sealed class RaceCanvas : Control
             string? warn = null;
             if (p.InPitLane) { } // in the crew's hands, or serving the tow penalty
             else if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow";
-            else if (p.HasLostWheel) warn = "WHEEL LOST - limp to the pits! The tow (G) takes longer";
+            else if (p.HasLostWheel) warn = race.TowPaysOff(p) ? "WHEEL LOST - stop and press G: the tow is quicker!" : "WHEEL LOST - limp to the pits!";
             else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
@@ -1557,7 +1557,9 @@ public sealed class RaceCanvas : Control
         var rule = !race.VscOrdering ? $"limit {limit} - no overtaking"
             : race.VscLimited(race.Player) ? $"track clear - you lead: limit {limit}"
             : race.VscWavedBy(race.Player) ? "waved by - pass the queue and the leader to get a lap back"
-            : $"track clear - close up in order, no overtaking";
+            : race.VscCarToFollow(race.Player) is not { } follow ? "track clear - close up in order, no overtaking"
+            : race.VscGiveBackTo(race.Player) is { } owed && owed != follow ? $"let {owed.Name} past - your place is behind {follow.Name}"
+            : $"your place is behind {follow.Name} - no overtaking";
         Text(ctx, $"{rule} - KERS charging", w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
     }
 

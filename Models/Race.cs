@@ -1469,6 +1469,9 @@ public sealed class Race
     /// <summary>The car that leads the field under the VSC (first in the marked order), or null.</summary>
     public Car? VscLeader => VscActive ? _vscOrder.FirstOrDefault() : null;
 
+    /// <summary>The car that <paramref name="car"/> must be behind when the green flag comes: the one ahead of it in the marked order. Null for the leader, a car being waved by, or one that is out of the order (pits, stopped).</summary>
+    public Car? VscCarToFollow(Car car) => VscOrdering && !VscWavedBy(car) && _vscOrder.IndexOf(car) is > 0 and var i ? _vscOrder[i - 1] : null;
+
     /// <summary>Held to <see cref="Physics.VscSpeed"/>: everyone on track while there is danger, then only the leader (and any car that got ahead of it).</summary>
     public bool VscLimited(Car car) => VscActive && !car.InPitLane && (!VscOrdering || VscLeader is not { } leader || car.Progress >= leader.Progress && !car.Finished);
 
@@ -1504,6 +1507,12 @@ public sealed class Race
     /// has passed the leader on the road and so has a lap back.
     /// </summary>
     private readonly Dictionary<Car, int> _vscWaveBy = new();
+
+    /// <summary>When the last waved-by car passed the leader; the VSC waits <see cref="Physics.VscWaveByExtraTime"/> s more after that.</summary>
+    private double _vscWavedAt = double.NegativeInfinity;
+
+    /// <summary>Cars that have been in the pit lane during this VSC: once back on track, the VSC does not wait for them to close up.</summary>
+    private readonly HashSet<Car> _vscPitted = new();
 
     /// <summary>Lapped car that may overtake the queue and the leader now, to get a lap back.</summary>
     public bool VscWavedBy(Car car) => VscOrdering && !FlagOut && _vscWaveBy.TryGetValue(car, out var laps) && laps > 0;
@@ -1597,6 +1606,8 @@ public sealed class Race
                 VscCount++;
                 ClearVscOrder(); // UpdateVscOrder marks the running order; cars stopped on track are left out
                 _vscWaveBy.Clear();
+                _vscPitted.Clear();
+                _vscWavedAt = double.NegativeInfinity;
                 var why = pileUp ? "cars spinning"
                     : stoppedCar != null ? stoppedCar.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track"
                     : threeWheeled!.IsPlayer ? "you have lost a wheel" : $"{threeWheeled.Name} has lost a wheel";
@@ -1624,6 +1635,9 @@ public sealed class Race
             UpdateVscOrder(); // mark the order as it is now
         }
 
+        // All waved-by cars are past the leader: a little more time for them, whatever the other limits say.
+        var waveByExtra = !VscWaveByPending && Time - _vscWavedAt < Physics.VscWaveByExtraTime;
+
         switch (_vsc)
         {
             case VscPhase.Danger when Time - _vscDangerAt >= Physics.VscClearTime:
@@ -1635,12 +1649,14 @@ public sealed class Race
                 else if (!IsOpenSession)
                     Message(VscLeader == Player
                         ? $"TRACK CLEAR - you lead: hold {Physics.VscSpeed * 3.6:0} km/h while the field closes up"
-                        : "TRACK CLEAR - close up behind the leader, no overtaking", Color.FromRgb(255, 210, 40), 4);
+                        : VscCarToFollow(Player) is { } follow
+                            ? $"TRACK CLEAR - your place is behind {follow.Name}, close up"
+                            : "TRACK CLEAR - close up behind the leader, no overtaking", Color.FromRgb(255, 210, 40), 4);
                 if (wavedBy.Count > 0 && !wavedBy.Contains(Player))
                     Message(wavedBy.Count == 1 ? $"{wavedBy[0].Name} is waved by: let it pass" : $"{wavedBy.Count} lapped cars are waved by: let them pass", Color.FromRgb(255, 210, 40), 4);
                 break;
             // Early enough that the green flag comes no sooner than VscMinTime after the incident, and only once the field is in order.
-            case VscPhase.Ordering when Time - _vscSince >= Physics.VscMinTime - Physics.VscEndingTime &&
+            case VscPhase.Ordering when Time - _vscSince >= Physics.VscMinTime - Physics.VscEndingTime && !waveByExtra &&
                                         (IsOpenSession || orderTimeUp || _vscGiveBack.Count == 0 && !VscWaveByPending && VscClosedUp()):
                 _vsc = VscPhase.Ending;
                 _vscEndAt = Time + Physics.VscEndingTime;
@@ -1686,15 +1702,17 @@ public sealed class Race
         {
             if (!VscWavedBy(c) || leader.Progress - c.Progress > _vscWaveBy[c] * Track.Length - 8) continue;
             _vscWaveBy[c] = 0;
+            _vscWavedAt = Time;
             if (c == Player) Message("YOU GOT YOUR LAP BACK - drive round and join the back of the queue", Color.FromRgb(80, 255, 80), 4);
         }
     }
 
-    /// <summary>Every car on the leader's lap is within <see cref="Physics.VscQueueGap"/> m of the car ahead of it in the marked order.</summary>
+    /// <summary>Every car on the leader's lap is within <see cref="Physics.VscQueueGap"/> m of the car ahead of it in the marked order. Cars that pitted during this VSC are not waited for.</summary>
     private bool VscClosedUp()
     {
         for (var i = 1; i < _vscOrder.Count; i++)
         {
+            if (_vscPitted.Contains(_vscOrder[i])) continue;
             if (_vscWaveBy.ContainsKey(_vscOrder[i])) continue; // still driving round to the back: no waiting for it
             if (_vscOrder[0].Progress - _vscOrder[i].Progress > Track.Length * 0.9) continue; // about a lap down: no waiting for it
             if (_vscOrder[i - 1].Progress - _vscOrder[i].Progress > Physics.VscQueueGap) return false;
@@ -1716,6 +1734,8 @@ public sealed class Race
     {
         _vscGiveBack.Clear();
         if (!VscActive) return;
+        foreach (var c in Cars)
+            if (c.InPitLane) _vscPitted.Add(c);
         _vscOrder.RemoveAll(c => !InVscOrder(c)); // pitted, stopped or finished since: out of the order
         foreach (var c in Cars)
         {
@@ -1864,6 +1884,24 @@ public sealed class Race
     /// <summary>Less than a lap to go: a crippled car may as well limp to the flag.</summary>
     public bool OnFinalLap(Car car) => !IsOpenSession && EstimateRemainingDistance(car) < Track.Length;
 
+    /// <summary>The car's next tow holds it in the box for this many times the drive there: more after every tow it has had.</summary>
+    public static double TowFactor(Car car) => Physics.TowPenaltyFactor + Physics.TowPenaltyStep * car.Tows;
+
+    /// <summary>
+    /// A car on three wheels: is it quicker to stop and call it than to limp on to the pits (or
+    /// to the finish, when that comes first)?
+    /// </summary>
+    public bool TowPaysOff(Car car)
+    {
+        var drive = TimeToPitBox(car, car.TrackS, out var distance);
+        var lane = distance - Track.DistanceToPitEntry(car.TrackS);
+        var limp = OnFinalLap(car)
+            ? EstimateRemainingDistance(car) / Physics.WheelLossLimpSpeed
+            : (distance - lane) / Physics.WheelLossLimpSpeed + lane / Physics.PitSpeedLimit;
+        const double stopping = 4;
+        return stopping + Physics.TowDelay + TowFactor(car) * drive < limp;
+    }
+
     /// <summary>
     /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded (the VSC comes out once it has been stopped <see cref="Physics.VscStopTime"/> s).
     /// Nobody puts it back on the track: its driver reverses out (<see cref="Car.Reverse"/>, <see cref="AiDriver.Recover"/>) or calls the
@@ -1943,7 +1981,7 @@ public sealed class Race
         car.TowCalledAt = Time;
         var why = car.Fuel <= 0 ? "out of fuel" : car.HasLostWheel ? "lost a wheel" : car.Damage >= 0.5 ? $"{car.Damage * 100:0}% damage" : "stuck";
         Message(car.IsPlayer
-                ? $"TOW called - to your pit box in {Physics.TowDelay:0}s, plus a time penalty there"
+                ? $"TOW called - to your pit box in {Physics.TowDelay:0}s, plus {TowFactor(car):0.##}x the drive there as a penalty"
                 : $"{car.Name} calls the tow ({why})",
             car.IsPlayer ? Color.FromRgb(255, 160, 60) : Color.FromRgb(255, 210, 40), 3);
     }
@@ -1980,21 +2018,8 @@ public sealed class Race
     }
 
     /// <summary>
-    /// Seconds a towed car is held in its box: <see cref="Physics.TowPenaltyFactor"/> times the <paramref name="drive"/>
-    /// there. On three wheels at least the time a slow limp there takes, so that with the
-    /// <see cref="Physics.TowDelay"/> on top the tow is always a little slower than limping back.
-    /// </summary>
-    private double TowPenaltyFor(Car car, double drive)
-    {
-        var penalty = Math.Max(1, Physics.TowPenaltyFactor * drive);
-        if (!car.HasLostWheel) return penalty;
-        var lane = Math.Max(0, Track.PitBoxS(PitBoxOf(car)) - Track.PitEntryS);
-        return Math.Max(penalty, Track.DistanceToPitEntry(car.TrackS) / Physics.WheelLossLimpSpeed + lane / Physics.PitSpeedLimit + Physics.WheelLossTowExtra);
-    }
-
-    /// <summary>
-    /// The car is moved to its pit box at once. The penalty: it waits there for <see cref="TowPenaltyFor"/>,
-    /// then gets a normal pit stop (fuel, tyres, repairs). Its race
+    /// The car is moved to its pit box at once. The penalty: it waits there <see cref="TowFactor"/>
+    /// times the time it would have needed to drive there, then gets a normal pit stop (fuel, tyres, repairs). Its race
     /// distance moves on to the box; if that is past the line, the lap is completed only when that time has passed, and it
     /// is not timed.
     /// </summary>
@@ -2002,7 +2027,6 @@ public sealed class Race
     {
         car.PitBox = PitBoxOf(car);
         var drive = TimeToPitBox(car, car.TrackS, out var distance);
-        var penalty = TowPenaltyFor(car, drive); // before the car is moved
         car.TowedFrom = car.Progress;
         var progress = car.Progress + distance;
         car.PlaceAt(Track, Track.PitBoxS(car.PitBox), Track.PitBoxLateral, progress);
@@ -2017,12 +2041,13 @@ public sealed class Race
         car.LapValid = false;
         car.Pit = PitPhase.TowPenalty;
         car.PitTimer = 0;
-        car.TowPenaltyTime = penalty;
+        var factor = TowFactor(car);
+        car.TowPenaltyTime = Math.Max(1, factor * drive);
         // The crew has been getting ready since the tow was called.
         car.Tows++;
         TowCount++;
         Message(car.IsPlayer
-                ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({(car.HasLostWheel ? "as long as limping back" : $"{Physics.TowPenaltyFactor:0.#}x the {drive:0.0}s drive")}), then the crew takes over"
+                ? $"TOWED TO THE PITS - {car.TowPenaltyTime:0.0}s ({factor:0.##}x the {drive:0.0}s drive), then the crew takes over"
                 : $"{car.Name} towed to the pits: {car.TowPenaltyTime:0}s",
             car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), 4);
     }

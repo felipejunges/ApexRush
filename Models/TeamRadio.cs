@@ -137,7 +137,9 @@ public sealed class TeamRadio
     private void Watch(Car p)
     {
         if (p.InPitLane || p.Stranded) return;
-        if (p.HasLostWheel) Say(RadioLevel.Necessary, "wheel", $"We've lost a wheel. Bring it in slowly. The tow takes longer.", 40, Kind.Urgent);
+        if (p.HasLostWheel) Say(RadioLevel.Necessary, "wheel", _race.TowPaysOff(p)
+            ? (FormattableString)$"We've lost a wheel. Stop and call for a tow, it's quicker."
+            : $"We've lost a wheel. Bring it in slowly.", 40, Kind.Urgent);
         else if (p.Damage >= 0.25 && !p.PitRequested)
             Say(p.Damage >= 0.5 ? RadioLevel.Necessary : RadioLevel.Normal, "damage",
                 $"The car is damaged, about {p.Damage * Physics.DamageTopSpeedLoss * Physics.TopSpeed * 3.6:0} km/h down. Repairs take {p.Damage * Physics.FullRepairTime:0} s.", 90);
@@ -257,6 +259,7 @@ public sealed class TeamRadio
         {
             if (_race.VscWavedBy(p)) Say(RadioLevel.Necessary, "vscorder", $"Track is clear, and you are waved by. Pass the queue and the leader to get your lap back.", 0, Kind.Urgent);
             else if (_race.VscLeader == p) Say(RadioLevel.Necessary, "vscorder", $"Track is clear. You lead the queue, hold the speed limit.", 0, Kind.Urgent);
+            else if (_race.VscCarToFollow(p) is { } follow) Say(RadioLevel.Necessary, "vscorder", $"Track is clear. Your place is behind {follow.Name}. Close up, no overtaking.", 0, Kind.Urgent);
             else Say(RadioLevel.Necessary, "vscorder", $"Track is clear. Close up behind the car ahead, no overtaking.", 0, Kind.Urgent);
         }
         _vscOrdering = _race.VscOrdering;

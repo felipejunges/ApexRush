@@ -63,7 +63,7 @@ public static class KeyboardGuide
             ["T"] = new(Group.Pits, "Next tyre", "Tyres for the next stop: hard, soft, intermediate, wet or none (keep these). Until you choose, they follow the weather", "Tyre"),
             ["Comma"] = new(Group.Pits, "Less fuel", "Next stop: 5% less fuel (starts on auto: just enough to finish)", "Fuel -"),
             ["Dot"] = new(Group.Pits, "More fuel", "Next stop: 5% more fuel", "Fuel +"),
-            ["G"] = new(Group.Pits, "Tow", "Car stopped (stuck, too damaged or out of fuel): be towed to your pit box. After 6 s the car is moved there and waits 1.5x the time it would have needed to drive there; then the crew services it", "Tow"),
+            ["G"] = new(Group.Pits, "Tow", "Car stopped (stuck, too damaged or out of fuel): be towed to your pit box. After 6 s the car is moved there and waits 1.5x the time it would have needed to drive there; then the crew services it. Every further tow of your car adds 0.25x", "Tow"),
             ["9"] = new(Group.View, "Better weather", "Only with \"God mode\" track conditions: one stage better (thunderstorm, rain, light rain, cloudy, sunny). The track follows little by little", "Sky +"),
             ["0"] = new(Group.View, "Worse weather", "Only with \"God mode\" track conditions: one stage worse (sunny, cloudy, light rain, rain, thunderstorm)", "Sky -"),
             ["H"] = new(Group.View, "Hints", "Show / hide the corner braking hints"),
