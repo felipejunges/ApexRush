@@ -186,14 +186,32 @@ public static class Physics
     /// <summary>A car slower than this (m/s) right after touching a wall...</summary>
     public const double StuckSpeed = 3;
 
-    /// <summary>...for this long (s) is stranded: the virtual safety car comes out and the marshals recover it.</summary>
+    /// <summary>...for this long (s) is stranded: the virtual safety car comes out, and its driver has to reverse out or call the tow truck.</summary>
     public const double StuckTime = 2;
 
     /// <summary>A computer driver stopped on track this long (s) without touching anything (cars waiting for each other) is stranded too.</summary>
     public const double GridlockTime = 10;
 
-    /// <summary>Seconds the marshals need to put a stranded car back on the track.</summary>
-    public const double MarshalRecoveryTime = 6;
+    // Reverse gear (nobody puts a stuck car back on the track: it has to drive out by itself, or be towed)
+    /// <summary>Top speed in reverse (m/s, about 30 km/h).</summary>
+    public const double ReverseTopSpeed = 8;
+
+    public const double ReverseAccel = 5;
+
+    /// <summary>Stopping from reverse, with the brakes or by going for a forward gear (m/s²).</summary>
+    public const double ReverseBrake = 12;
+
+    /// <summary>The reverse gear only goes in below this speed (m/s).</summary>
+    public const double ReverseMaxEntrySpeed = 1;
+
+    /// <summary>Brake key still held from the stop: against a wall or another car it goes into reverse after this long (s).</summary>
+    public const double ReverseHoldTime = 0.6;
+
+    /// <summary>A stranded car that drives forwards this fast again (m/s), touching nothing, has got itself free.</summary>
+    public const double FreeSpeed = 5;
+
+    /// <summary>A computer driver that has not got free by itself after this long (s) calls the tow truck.</summary>
+    public const double AiTowAfter = 25;
 
     /// <summary>Virtual safety car: speed limit (m/s, about 130 km/h): for everyone on track while there is danger, then for the leader only...</summary>
     public const double VscSpeed = 36;
@@ -261,8 +279,8 @@ public static class Physics
     public const double VscWaveByMaxTime = 90;
 
     // Tow truck
-    /// <summary>Top speed of the tow truck (m/s): 80 km/h.</summary>
-    public const double TruckSpeed = 80 / 3.6;
+    /// <summary>Top speed of the tow truck (m/s): 130 km/h on the straights; corners are limited by <see cref="TruckLateral"/>.</summary>
+    public const double TruckSpeed = 130 / 3.6;
 
     public const double TruckAcceleration = 3.5;
     public const double TruckBrake = 5;
@@ -292,10 +310,7 @@ public static class Physics
     /// <summary>The tow truck can only be called with the car (almost) stopped, m/s.</summary>
     public const double TowRequestSpeed = 3;
 
-    /// <summary>A car stopped with no fuel whose driver does not call the tow truck gets it from the marshals after this many seconds.</summary>
-    public const double TowAutoCallTime = 12;
-
-    /// <summary>A computer driver stranded with at least this much damage calls the tow truck (repairs) instead of waiting for the marshals.</summary>
+    /// <summary>A computer driver stranded with at least this much damage calls the tow truck (repairs) instead of reversing out.</summary>
     public const double AiTowDamage = 0.7;
 
     // Rivalries: a driver who is hit holds a grudge (0..1) against the car to blame.
@@ -418,7 +433,7 @@ public static class Physics
     /// <summary>Extra drag (m/s²) of the car floor scraping along the ground.</summary>
     public const double WheelLossDrag = 2;
 
-    /// <summary>A torn-off wheel lies around for this long (s) before the marshals clear it.</summary>
+    /// <summary>A torn-off wheel lies around for this long (s) before it is cleared away.</summary>
     public const double LooseWheelTime = 40;
 
     /// <summary>Drivers are warned (double yellow) of a stranded car this far ahead (m).</summary>
@@ -578,7 +593,23 @@ public sealed class Car
     public double Speed { get; set; }
     public double SteerAngle { get; private set; }
     public Vec2 Forward => Vec2.FromAngle(Heading);
-    public Vec2 Velocity => Forward * Speed + Knock;
+    public Vec2 Velocity => Forward * (Speed - ReverseSpeed) + Knock;
+
+    /// <summary>The driver has the reverse gear in: the throttle drives the car backwards. Set by the player's keys or the AI.</summary>
+    public bool Reverse { get; set; }
+
+    /// <summary>Speed backwards under its own power (m/s); <see cref="Speed"/> is 0 meanwhile, it is never negative.</summary>
+    public double ReverseSpeed { get; private set; }
+
+    /// <summary>In reverse gear, or still rolling backwards from it.</summary>
+    public bool InReverse => Reverse || ReverseSpeed > 0;
+
+    /// <summary>Speed along the heading after a contact: backwards only counts in reverse gear.</summary>
+    public void SetSpeedAlong(double along)
+    {
+        ReverseSpeed = InReverse ? Math.Clamp(-along, 0, Physics.ReverseTopSpeed) : 0;
+        Speed = Math.Max(0, along);
+    }
 
     /// <summary>Velocity that is not along the heading (m/s): rebounds and spins. The tyres scrub it off.</summary>
     public Vec2 Knock { get; set; }
@@ -619,11 +650,11 @@ public sealed class Car
         LostWheel = WheelPosition.None;
     }
 
-    /// <summary>Splits a world velocity into speed along the heading (never backwards) and the sliding rest.</summary>
+    /// <summary>Splits a world velocity into speed along the heading (backwards only in reverse gear) and the sliding rest.</summary>
     public void SetVelocity(Vec2 v)
     {
-        Speed = Math.Max(0, Vec2.Dot(v, Forward));
-        Knock = v - Forward * Speed;
+        SetSpeedAlong(Vec2.Dot(v, Forward));
+        Knock = v - Forward * (Speed - ReverseSpeed);
     }
 
     /// <summary>
@@ -671,6 +702,8 @@ public sealed class Car
     private void StopSliding()
     {
         LostControl = false;
+        Reverse = false;
+        ReverseSpeed = 0;
         Knock = Vec2.Zero;
         SpinRate = 0;
     }
@@ -883,7 +916,7 @@ public sealed class Car
     /// <summary>Stopped, spinning, spun round or out of fuel on the track (<see cref="Race.UpdateVsc"/>): may be passed under the VSC, and loses its place in the marked order.</summary>
     public bool Hazard { get; set; }
 
-    /// <summary>Stuck in a wall: the car waits for the marshals (the VSC comes out if it stays stopped).</summary>
+    /// <summary>Stuck against a wall or another car, or out of fuel. The driver has to reverse out or call the tow truck: until the car drives freely again it is a hazard for the others.</summary>
     public bool Stranded { get; set; }
 
     public double StrandedAt { get; set; }
@@ -1083,8 +1116,10 @@ public sealed class Car
         }
 
         if (GhostTimer > 0) GhostTimer -= dt;
+        if (InPitLane || EngineStopped || LostControl) Reverse = false;
+        if (InPitLane) ReverseSpeed = 0;
 
-        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance;
+        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral);
         var massFactor = 1 + 0.12 * Fuel;
         var maxLat = MaxLateral(OffTrack);
 
@@ -1104,6 +1139,8 @@ public sealed class Car
         var throttle = Math.Clamp(Throttle, 0, 1) * (Spinning ? 0.15 : 1); // spinning: the driver is a passenger
         var brake = Math.Clamp(Brake, 0, 1);
         if (LostRearWheel) throttle *= Physics.WheelLossDrive;
+        var backwards = 0.0;
+        if (InReverse) (backwards, throttle) = (Reverse ? throttle : 0, 0); // the throttle works the other way
         if (EngineStopped) throttle = 0; // out of fuel: the engine has stopped, the car only coasts
 
         // KERS: deploy while the engine is pulling, recharge under braking.
@@ -1196,6 +1233,17 @@ public sealed class Car
             lat = maxLat;
         }
 
+        if (InReverse)
+        {
+            // Backwards the steering works the other way round: wheels to the right take the nose to the left.
+            yaw = Speed > 0.5 ? yaw : -steer * Physics.YawPerSteer(ReverseSpeed) * Math.Min(1, ReverseSpeed);
+            var braking = Speed > 0 ? 0 : Reverse ? brake : 1;
+            ReverseSpeed = braking > 0 || backwards <= 0
+                ? Math.Max(0, ReverseSpeed - (0.5 + Physics.ReverseBrake * braking) * dt)
+                : Speed > 0 ? 0 : MathUtil.MoveTowards(ReverseSpeed, Physics.ReverseTopSpeed * (OffTrack ? 0.6 : 1), Physics.ReverseAccel * backwards * dt);
+            if (Reverse) accel -= Physics.ReverseBrake; // still rolling forwards: stop first
+        }
+
         dbg.Lat = lat;
         dbg.Net = accel;
         if (LostControl) UpdateSpin(dt);
@@ -1222,8 +1270,8 @@ public sealed class Car
             if (knock > 3) Sliding = true; // skid marks
         }
 
-        var dist = Speed * dt;
-        Position += Forward * dist + Knock * dt;
+        Position += Velocity * dt;
+        var dist = (Speed + ReverseSpeed) * dt;
         UpdateGearbox(dt);
 
         var locked = brake > Physics.LockUpBrake && Speed > 30 && !OffTrack;
@@ -1319,7 +1367,7 @@ public sealed class Car
             while (Gear > 1 && Speed < Physics.GearTopSpeed[Gear - 2] * 0.62) Gear--;
         }
 
-        var target = Physics.RpmFor(Gear, Speed);
+        var target = InReverse ? Physics.RpmFor(1, ReverseSpeed * 2) : Physics.RpmFor(Gear, Speed); // (a short gear)
         if (Speed < 1) target = Math.Max(target, Physics.IdleRpm + Math.Clamp(Throttle, 0, 1) * 5000); // revving on the spot
         // Quick needle response, but an instant drop on upshifts.
         Rpm = target < Rpm - 1500 ? target : Rpm + (target - Rpm) * (1 - Math.Exp(-dt * 18));

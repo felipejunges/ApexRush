@@ -686,6 +686,13 @@ public sealed class Track
         return r >= PitEntryS - 4 && r <= PitEntryS + 32;
     }
 
+    /// <summary>How far (m) past the edge of the track the middle of a car must be to have turned into the pit road: all of it over the line, and more.</summary>
+    public const double PitTurnInDepth = 2.5;
+
+    /// <summary>On the asphalt of the pit road beside the entry gate (not off the track).</summary>
+    public bool OnPitEntryRoad(double s, double lateral) =>
+        InPitEntryGate(s) && lateral * PitSign > 0 && Math.Abs(lateral) < Math.Abs(PitRoadLateral(SignedS(s), PitOffset)) + 4;
+
     /// <summary>Is <paramref name="s"/> inside the DRS (main straight) zone?</summary>
     public bool InDrsZone(double s) => WrapS(s - DrsZoneStart) < DrsZoneLength;
 

@@ -694,7 +694,8 @@ public sealed class Race
         {
             car.Slipstream = MathUtil.MoveTowards(car.Slipstream, SlipstreamTarget(car), 2.5 * dt);
             if (car.InPitLane) DrivePitLane(car, dt);
-            else if (car.Stranded) WaitForMarshals(car);
+            else if (car.Stranded && (car.TowRequested || car.EngineStopped)) HoldStill(car);
+            else if (car.Ai != null && car.Stranded) car.Ai.Recover(car, Track, Cars, dt, this);
             else if (car.Ai != null) car.Ai.Drive(car, Track, Cars, dt, this);
             car.Update(dt, Track, true);
 
@@ -763,14 +764,37 @@ public sealed class Race
 
     private void ApplyPlayerInput(double dt)
     {
-        if (Player.Finished || Player.InPitLane || Player.Stranded) return; // cool-down lap AI / pit lane autopilot / marshals
+        if (Player.Finished || Player.InPitLane || Player.Ai != null || Player.Stranded && Player.TowRequested) return; // cool-down lap AI / pit lane autopilot / waiting for the truck
         var target = (InputRight ? 1 : 0) - (InputLeft ? 1 : 0);
         var rate = Math.Sign(target) != Math.Sign(Player.Steer) || target == 0 ? 7.0 : 4.0;
         Player.Steer = LimitPlayerSteer(MathUtil.MoveTowards(Player.Steer, target, rate * dt));
-        Player.Throttle = InputThrottle ? 1 : 0;
-        Player.Brake = InputBrake ? Player.BrakePressure : 0;
+        UpdatePlayerReverse(dt);
+        // In reverse gear the brake key drives the car backwards, and the throttle key brakes until it goes forwards again.
+        Player.Throttle = (Player.Reverse ? InputBrake : InputThrottle) ? 1 : 0;
+        Player.Brake = Player.Reverse ? 0 : InputBrake ? Player.BrakePressure : 0;
         Player.DrsRequested = InputDrs;
     }
+
+    private bool _brakeWasDown;
+    private double _brakeHeldStopped;
+
+    /// <summary>
+    /// Reverse gear: press the brake key once the car stands still. Held on from the stop it only brakes (to call the tow truck,
+    /// say), unless the car is against a wall or another car. The throttle key takes the reverse gear out again.
+    /// </summary>
+    private void UpdatePlayerReverse(double dt)
+    {
+        var p = Player;
+        var pressed = InputBrake && !_brakeWasDown;
+        _brakeWasDown = InputBrake;
+        var stopped = p.Velocity.Length < Physics.ReverseMaxEntrySpeed;
+        _brakeHeldStopped = InputBrake && stopped ? _brakeHeldStopped + dt : 0;
+        if (InputThrottle || p.EngineStopped || p.LostControl) p.Reverse = false;
+        else if (!p.Reverse && stopped && (pressed || _brakeHeldStopped > Physics.ReverseHoldTime && (p.Stranded || IsTouching(p)))) p.Reverse = true;
+    }
+
+    /// <summary>Against a wall or another car within the last second.</summary>
+    private bool IsTouching(Car car) => Time - Math.Max(car.LastWallContact, car.LastCarContact) < 1;
 
     /// <summary>
     /// How much tow a car gets: the strongest wake cone its nose is in (<see cref="Car.WakeAt"/>).
@@ -1028,7 +1052,7 @@ public sealed class Race
         }
 
         if (!inGate) return;
-        var turnedIn = car.Lateral * Track.PitSign > Track.HalfWidth + 0.3;
+        var turnedIn = car.Lateral * Track.PitSign > Track.HalfWidth + Track.PitTurnInDepth;
         // Human drivers must steer in; computer drivers take the entry when they planned a stop.
         if (car.Ai == null ? turnedIn : car.PitRequested) EnterPitLane(car);
     }
@@ -1395,7 +1419,7 @@ public sealed class Race
         }
     }
 
-    // ------------------------------------------------------------------ barriers, marshals, virtual safety car
+    // ------------------------------------------------------------------ barriers, virtual safety car
 
     /// <summary>The virtual safety car is out (also while it is ending): speed limit, no overtaking.</summary>
     public bool VscActive => _vsc != VscPhase.None;
@@ -1498,7 +1522,7 @@ public sealed class Race
     /// </summary>
     private void UpdateVsc(double dt)
     {
-        // Without a VSC the stop timers still run: the marshals need them (gridlock).
+        // Without a VSC the stop timers still run: stuck cars need them (gridlock).
         var enabled = Settings.Vsc != VscSensitivity.None;
         var less = Settings.Vsc == VscSensitivity.Less;
         var stopTime = less ? Physics.VscLessStopTime : Physics.VscStopTime;
@@ -1723,7 +1747,7 @@ public sealed class Race
             if (vn < Physics.ReboundMinImpact)
             {
                 // Glancing: scrape along the wall, turned parallel to it.
-                if (vt.Length > 2 && !car.LostControl) car.Heading = vt.Angle;
+                if (vt.Length > 2 && !car.LostControl && !car.InReverse) car.Heading = vt.Angle;
                 car.SetVelocity(vt * Physics.WallScrape);
             }
             else
@@ -1820,8 +1844,8 @@ public sealed class Race
 
     /// <summary>
     /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded (the VSC comes out once it has been stopped <see cref="Physics.VscStopTime"/> s).
-    /// The marshals put a stuck car back on the track after a few seconds, unless its driver calls the tow truck
-    /// (<see cref="RequestTow"/>). A car out of fuel cannot go on: it waits for the tow truck.
+    /// Nobody puts it back on the track: its driver reverses out (<see cref="Car.Reverse"/>, <see cref="AiDriver.Recover"/>) or calls the
+    /// tow truck (<see cref="RequestTow"/>). It is no longer stranded once it drives freely. A car out of fuel cannot go on: only the truck helps.
     /// </summary>
     private void UpdateStranded(Car car, double dt)
     {
@@ -1836,17 +1860,13 @@ public sealed class Race
         {
             var waited = Time - car.StrandedAt;
             if (car.TowRequested) return; // its truck is on the way
-            if (car.Ai != null && !car.Finished && (car.Fuel <= 0 || car.HasLostWheel || car.Damage >= Physics.AiTowDamage))
-                RequestTow(car);
-            else if (car.EngineStopped)
+            if (car.Speed > Physics.FreeSpeed && !IsTouching(car))
             {
-                if (waited >= Physics.TowAutoCallTime)
-                {
-                    if (car.IsPlayer) Message("The marshals called the tow truck for you", Color.FromRgb(255, 160, 60), 3);
-                    RequestTow(car);
-                }
+                car.Stranded = false; // free again
+                car.StuckTimer = car.StoppedTimer = 0;
             }
-            else if (waited >= Physics.MarshalRecoveryTime) RecoverCar(car);
+            else if (car.Ai != null && !car.Finished && (car.Fuel <= 0 || car.HasLostWheel || car.Damage >= Physics.AiTowDamage || waited > Physics.AiTowAfter))
+                RequestTow(car);
             return;
         }
 
@@ -1863,7 +1883,7 @@ public sealed class Race
                     : $"{car.Name} has run out of fuel",
                 car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 210, 40), 4);
         else if (car.IsPlayer)
-            Message($"STUCK - the marshals will put you back in {Physics.MarshalRecoveryTime:0}s, or press G for the tow truck",
+            Message("STUCK - hold the brake key to reverse out, or press G for the tow truck",
                 Color.FromRgb(255, 80, 80), 4);
         else if (car.Ai != null && !car.HasLostWheel && car.Damage < Physics.AiTowDamage)
             Message(gridlocked && !atCar && !atWall ? $"{car.Name} is stopped on track" : atCar ? $"{car.Name} is stuck with {car.LastCarContactWith?.Name ?? "a tow truck"}" : $"{car.Name} is stuck in the wall",
@@ -1875,7 +1895,7 @@ public sealed class Race
         car.Stranded = true;
         car.StrandedAt = Time;
         car.StuckTimer = 0;
-        car.GhostTimer = 0; // a solid obstacle: the others are warned and have to drive around it
+        if (!car.Finished) car.GhostTimer = 0; // a solid obstacle: the others are warned and have to drive around it
     }
 
     /// <summary>
@@ -1956,10 +1976,10 @@ public sealed class Race
     public double TowTime(Car car)
     {
         var truck = TruckOf(car) ?? NearestTruck(car);
-        var onTrack = (truck?.WayTo(car) ?? Track.Length / 2) + Track.DistanceToPitEntry(car.TrackS);
-        const double cornerLoss = 1.1; // it slows down for the tight corners
+        var way = truck?.WayTo(car) ?? Track.Length / 2;
+        var onTrack = TowTruck.DriveTime(Track, car.TrackS - way, way) + TowTruck.DriveTime(Track, car.TrackS, Track.DistanceToPitEntry(car.TrackS));
         const double starting = 8; // a gap in the traffic, driving out of the lay-by and getting up to speed
-        return starting + onTrack / Physics.TruckSpeed * cornerLoss + (Track.PitBoxS(PitBoxOf(car)) - Track.PitEntryS) / Physics.PitSpeedLimit +
+        return starting + onTrack + (Track.PitBoxS(PitBoxOf(car)) - Track.PitEntryS) / Physics.PitSpeedLimit +
                Physics.TruckLoadTime + Physics.TruckUnloadTime;
     }
 
@@ -2049,26 +2069,14 @@ public sealed class Race
         }
     }
 
-    private static void WaitForMarshals(Car car)
+    /// <summary>Out of fuel, or waiting for the tow truck.</summary>
+    private static void HoldStill(Car car)
     {
+        car.Reverse = false;
         car.Throttle = 0;
         car.Brake = 1;
         car.Steer = 0;
         car.DrsRequested = false;
-    }
-
-    /// <summary>The marshals lift the car back onto the track, on the side where it crashed, pointing the right way.</summary>
-    private void RecoverCar(Car car)
-    {
-        var lateral = Math.Sign(car.Lateral) * Math.Max(0, Track.HalfWidth - 1.8);
-        car.PlaceAt(Track, car.TrackS, lateral, car.Progress);
-        car.Stranded = false;
-        car.StuckTimer = 0;
-        car.StoppedTimer = 0; // or it would count as gridlocked again at once, for ever
-        car.LastWallContact = double.NegativeInfinity;
-        // A ghost until the track is clear around it (see ResolveCollisions); finished cars stay ghosts.
-        car.GhostTimer = car.Finished ? 1e9 : 2;
-        if (car.IsPlayer) Message("Back on track - go!", Color.FromRgb(80, 255, 80), 2);
     }
 
     /// <summary>The nearest stranded car (other than <paramref name="car"/>) ahead within <paramref name="range"/> m, or alongside.</summary>
@@ -2251,8 +2259,8 @@ public sealed class Race
             // Just rubbing: inelastic impulse along the contact normal, projected back onto each car's heading.
             var va = a.Velocity + n * (rel * 0.6);
             var vb = b.Velocity - n * (rel * 0.6);
-            a.Speed = Math.Max(0, Vec2.Dot(va, a.Forward));
-            b.Speed = Math.Max(0, Vec2.Dot(vb, b.Forward));
+            a.SetSpeedAlong(Vec2.Dot(va, a.Forward));
+            b.SetSpeedAlong(Vec2.Dot(vb, b.Forward));
         }
         else
         {
@@ -2349,7 +2357,7 @@ public sealed class Race
     }
 }
 
-/// <summary>A wheel torn off a car: it rolls away and lies there until the marshals clear it.</summary>
+/// <summary>A wheel torn off a car: it rolls away and lies there until it is cleared away.</summary>
 public sealed class LooseWheel
 {
     public Vec2 Position { get; set; }

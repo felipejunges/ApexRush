@@ -45,6 +45,7 @@ public sealed class TowTruck
     private const double StopBehind = 8.5; // from the middle of the truck to the middle of the car
     private const double WinchRange = 20; // close enough when something is in the way
     private const double RoomToPass = 3.9;
+    private const double PlannedBraking = 0.7 * Physics.TruckBrake;
 
     private readonly Race _race;
     private readonly Track _track;
@@ -247,10 +248,39 @@ public sealed class TowTruck
         car.Heading = fromHeading + MathUtil.WrapAngle(toHeading - fromHeading) * share;
     }
 
+    /// <summary>The way (m) it needs to stop.</summary>
+    private double BrakingDistance => Speed * Speed / (2 * PlannedBraking);
+
     private void Stop(double dt)
     {
         Speed = Math.Max(0, Speed - Physics.TruckBrake * dt);
         Move(dt, 0);
+    }
+
+    /// <summary>The speed a truck can take the bend at sample <paramref name="index"/> of the track (m/s).</summary>
+    private static double CornerSpeed(Track track, int index) =>
+        Math.Sqrt(Physics.TruckLateral / Math.Max(1e-4, Math.Abs(track.Curvature[track.Wrap(index)])));
+
+    /// <summary>Seconds a truck needs for <paramref name="distance"/> m of the lap from <paramref name="s"/>, slowing down for the corners.</summary>
+    public static double DriveTime(Track track, double s, double distance)
+    {
+        var first = (int)Math.Round(s / Track.Spacing);
+        var speeds = new double[(int)(distance / Track.Spacing) + 1];
+        var v = 0.0;
+        for (var i = 0; i < speeds.Length; i++)
+        {
+            var top = Math.Min(Physics.TruckSpeed, CornerSpeed(track, first + i));
+            speeds[i] = v = Math.Min(top, Math.Sqrt(v * v + 2 * Physics.TruckAcceleration * Track.Spacing));
+        }
+
+        var time = 0.0;
+        for (var i = speeds.Length - 1; i >= 0; i--)
+        {
+            if (i < speeds.Length - 1) speeds[i] = Math.Min(speeds[i], Math.Sqrt(speeds[i + 1] * speeds[i + 1] + 2 * PlannedBraking * Track.Spacing));
+            time += Track.Spacing / speeds[i];
+        }
+
+        return time;
     }
 
     private void Drive(double dt)
@@ -258,18 +288,19 @@ public sealed class TowTruck
         var target = Physics.TruckSpeed;
         var waiting = false;
         void Limit(double distance, double speedThere = 0) =>
-            target = Math.Min(target, Math.Sqrt(speedThere * speedThere + 2 * 0.7 * Physics.TruckBrake * Math.Max(0, distance)));
+            target = Math.Min(target, Math.Sqrt(speedThere * speedThere + 2 * PlannedBraking * Math.Max(0, distance)));
 
-        // Corners
-        for (var k = 0; k < 24; k++)
-            Limit(k * Track.Spacing - 4, Math.Sqrt(Physics.TruckLateral / Math.Max(1e-4, Math.Abs(_track.Curvature[_track.Wrap(TrackIndex + k)]))));
+        // Everything it may have to brake for
+        var ahead = BrakingDistance + 40;
+        for (var k = 0; k * Track.Spacing < ahead; k++)
+            Limit(k * Track.Spacing - 4, CornerSpeed(_track, TrackIndex + k));
 
         // Other trucks: stay behind them.
         foreach (var other in _race.Trucks)
         {
             if (other == this || !other.OnTrack && other.Phase is not (TruckPhase.PitLane or TruckPhase.Unloading)) continue;
             var gap = _track.SignedDelta(other.TrackS, TrackS);
-            if (gap <= 0 || gap > 60 || Math.Abs(other.Lateral - Lateral) > 5) continue;
+            if (gap <= 0 || gap > ahead || Math.Abs(other.Lateral - Lateral) > 5) continue;
             Limit(gap - 12, other.Speed);
             waiting |= gap < 20 && other.Speed < 2;
         }
@@ -314,11 +345,12 @@ public sealed class TowTruck
                 return;
             }
 
+            if (Phase == TruckPhase.ToPits) Limit(_track.DistanceToPitEntry(TrackS), Physics.PitSpeedLimit);
             wanted = AroundObstacles(wanted, Limit);
-            if (_waited < 10 && CrossingBusy())
+            if (_waited < 10 && CrossingBusy(out var toCrossing))
             {
-                Limit(0);
-                waiting = true;
+                Limit(toCrossing - 4);
+                waiting |= Speed < 2;
             }
 
             if (leaving)
@@ -358,10 +390,11 @@ public sealed class TowTruck
     private double AroundObstacles(double wanted, Action<double, double> limit)
     {
         var edge = _track.HalfWidth - 1.6;
+        var ahead = BrakingDistance + 20;
         bool InTheWay(Car c, out double gap)
         {
             gap = _track.SignedDelta(c.TrackS, TrackS);
-            return c != Client && !c.InPitLane && c.GhostTimer <= 0 && c.Velocity.Length < 10 && gap is > -7 and < 45;
+            return c != Client && !c.InPitLane && c.GhostTimer <= 0 && c.Velocity.Length < 10 && gap > -7 && gap < Math.Max(45, ahead);
         }
 
         double Room(double lateral)
@@ -394,21 +427,28 @@ public sealed class TowTruck
             }
         }
 
+        // Also behind cars that are only slower than the truck.
         foreach (var c in _race.Cars)
-            if (InTheWay(c, out var gap) && gap > 0 && Math.Abs(c.Lateral - Lateral) < Radius + Physics.CarRadius + 0.3)
-                limit(gap - 8, c.Speed);
+        {
+            if (c == Client || c.InPitLane || c.GhostTimer > 0 || Math.Abs(c.Lateral - Lateral) >= Radius + Physics.CarRadius + 0.3) continue;
+            var gap = _track.SignedDelta(c.TrackS, TrackS);
+            if (gap > 0 && gap < ahead) limit(gap - 8, c.Speed);
+        }
+
         return best;
     }
 
     /// <summary>Level crossing just ahead with a car coming on the other section: let it go first.</summary>
-    private bool CrossingBusy()
+    private bool CrossingBusy(out double distance)
     {
+        distance = 0;
         if (!_track.HasLevelCrossing) return false;
         var zone = _track.CrossingZoneHalf + 3;
         foreach (var (mine, other) in new[] { (_track.CrossingS1, _track.CrossingS2), (_track.CrossingS2, _track.CrossingS1) })
         {
             var toZone = _track.SignedDelta(mine, TrackS) - zone;
-            if (toZone is < 0 or > 14) continue;
+            if (toZone < 0 || toZone > Math.Max(14, BrakingDistance + 6)) continue;
+            distance = toZone;
             foreach (var c in _race.Cars)
             {
                 if (c.InPitLane || c.GhostTimer > 0) continue;

@@ -767,7 +767,7 @@ public sealed class RaceCanvas : Control
                 ctx.DrawEllipse(null, ring, new Point(car.Position.X, car.Position.Y), 4.2 + 0.6 * pulse, 4.2 + 0.6 * pulse);
         }
 
-        // Stranded in a wall: flashing yellow ring until the marshals have moved it.
+        // Stranded in a wall: flashing yellow ring until it is free again.
         if (car.Stranded && (int)(_race!.Time * 4) % 2 == 0)
             ctx.DrawEllipse(null, StrandedPen, new Point(car.Position.X, car.Position.Y), 4.6, 4.6);
 
@@ -1168,7 +1168,7 @@ public sealed class RaceCanvas : Control
             CornerWarning.Approaching => Hud.Yellow,
             _ => Hud.White
         };
-        Text(ctx, $"{(p.LostControl ? p.Velocity.Length : p.Speed) * 3.6:0}", 24, top + 6, 44, speedBrush, true);
+        Text(ctx, $"{(p.LostControl ? p.Velocity.Length : p.Speed + p.ReverseSpeed) * 3.6:0}", 24, top + 6, 44, speedBrush, true);
         Text(ctx, "km/h", 130, top + 30, 14, Hud.Grey);
         if (p.Slipstream > 0.05)
             Text(ctx, $"TOW +{Physics.SlipstreamTop * p.Slipstream * 100:0.0}%", 130, top + 12, 11, Hud.Cyan, true);
@@ -1176,7 +1176,7 @@ public sealed class RaceCanvas : Control
 
         // Gear (right) and rev counter (full width)
         var redline = p.Rpm >= Physics.RedlineRpm;
-        Text(ctx, p.AutoShifting && p.Speed < 0.5 && p.Throttle <= 0 ? "N" : $"{p.Gear}", 262, top + 2, 40, redline ? Hud.Red : Hud.White, true,
+        Text(ctx, p.InReverse ? "R" : p.AutoShifting && p.Speed < 0.5 && p.Throttle <= 0 ? "N" : $"{p.Gear}", 262, top + 2, 40, redline ? Hud.Red : Hud.White, true,
             TextAlign.Center);
         Text(ctx, p.ManualGearbox ? "MANUAL" : "AUTO", 262, top + 50, 9, Hud.Grey, true, TextAlign.Center);
         DrawRpmBar(ctx, p, 24, top + 66, 266);
@@ -1497,8 +1497,8 @@ public sealed class RaceCanvas : Control
             Text(ctx, p.TowRequested
                     ? race.TruckOf(p) is { } coming ? $"TOW TRUCK on its way - {coming.DistanceToGo:0} m" : "All tow trucks are busy - you get the first free one"
                     : p.EngineStopped
-                        ? $"ENGINE STOPPED - press G for the tow truck (marshals call it in {Math.Max(0, Physics.TowAutoCallTime - (race.Time - p.StrandedAt)):0}s)"
-                        : $"STUCK - marshals recovering your car: {Math.Max(0, Physics.MarshalRecoveryTime - (race.Time - p.StrandedAt)):0.0}s  ·  G = tow to the pits",
+                        ? "ENGINE STOPPED - press G for the tow truck"
+                        : "STUCK - hold DOWN to reverse out  ·  G = tow to the pits",
                 w / 2, h - 96, 20, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
         else if (p.Pit == PitPhase.OnTruck)
             Text(ctx, $"ON THE TOW TRUCK - {race.TruckOf(p)?.DistanceToGo ?? 0:0} m to your box",

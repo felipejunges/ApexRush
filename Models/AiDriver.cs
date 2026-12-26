@@ -218,13 +218,98 @@ public sealed class AiDriver
         return Math.Max(speed, 0);
     }
 
+    // Stuck: back out, then drive on; again, a bit further, when that was not enough.
+    private double _recoveringSince = double.NaN;
+    private bool _backing;
+    private double _recoverTime; // in this phase
+    private double _backed; // metres in this attempt
+    private double _waitedForTraffic;
+    private double _noProgress;
+    private int _attempts;
+
+    /// <summary>Drives a stranded car (<see cref="Car.Stranded"/>): reverse with the nose turning back towards the track, then forwards.</summary>
+    public void Recover(Car car, Track track, IReadOnlyList<Car> cars, double dt, Race race)
+    {
+        if (_recoveringSince != car.StrandedAt)
+        {
+            _recoveringSince = car.StrandedAt;
+            _attempts = 0;
+            StartBacking();
+        }
+
+        _recoverTime += dt;
+        if (!_backing)
+        {
+            Drive(car, track, cars, dt, race);
+            _noProgress = car.Speed < 1 ? _noProgress + dt : 0;
+            if (_noProgress > 1.2) StartBacking();
+            return;
+        }
+
+        if (_stopForTow) // three wheels: it has decided to be towed
+        {
+            Drive(car, track, cars, dt, race);
+            return;
+        }
+
+        var edge = track.HalfWidth - 2.2;
+        var target = track.PointAt(car.TrackS + 15, MathUtil.Clamp(car.Lateral, -edge, edge) * 0.6);
+        var error = MathUtil.WrapAngle((target - car.Position).Angle - car.Heading);
+        _backed += car.ReverseSpeed * dt;
+        var blocked = _recoverTime > 1.2 && car.ReverseSpeed < 0.4;
+        if (blocked || _recoverTime > 6 || _backed > 4 + 3 * Math.Min(_attempts, 3) || _backed > 3 && Math.Abs(error) < 0.15)
+        {
+            _backing = false;
+            _recoverTime = _noProgress = 0;
+            Drive(car, track, cars, dt, race);
+            return;
+        }
+
+        car.Reverse = true;
+        car.DrsRequested = false;
+        car.Steer = MathUtil.Clamp(-error * 2.5, -1, 1);
+        // Not into the path of a car that is about to come past.
+        var wait = _waitedForTraffic < 4 && TrafficBehind(car, cars);
+        if (wait)
+        {
+            _waitedForTraffic += dt;
+            _recoverTime -= dt;
+        }
+
+        car.Throttle = wait ? 0 : 0.8;
+        car.Brake = wait ? 1 : 0;
+    }
+
+    private void StartBacking()
+    {
+        _backing = true;
+        _attempts++;
+        _recoverTime = _backed = _waitedForTraffic = 0;
+    }
+
+    /// <summary>A car on its way to the space behind this one, there within two seconds.</summary>
+    private static bool TrafficBehind(Car car, IReadOnlyList<Car> cars)
+    {
+        var space = car.Position - car.Forward * 5;
+        foreach (var other in cars)
+        {
+            if (other == car || other.InPitLane || other.GhostTimer > 0 || other.Speed < 4) continue;
+            var to = space - other.Position;
+            var along = Vec2.Dot(to, other.Forward);
+            if (along > 0 && along < 4 + other.Speed * 2 && Math.Abs(Vec2.Dot(to, other.Forward.Perp)) < 3.5) return true;
+        }
+
+        return false;
+    }
+
     public void Drive(Car car, Track track, IReadOnlyList<Car> cars, double dt, Race race)
     {
+        car.Reverse = false;
         var v = Math.Max(car.Speed, 0.1);
         UpdateForm(dt);
         DecideOnLostWheel(car, race);
 
-        // Wedged against another car: no ghosting - the race strands the cars (Race.UpdateStranded) and the marshals free them.
+        // Wedged against another car: no ghosting - the race strands the cars (Race.UpdateStranded) and they reverse out (Recover).
         var overtakeGap = 22 + 14 * Aggression;
         foreach (var other in cars)
             if (other != car && car.GrudgeAgainst(other) >= Physics.GrudgeRival && track.SignedDelta(other.TrackS, car.TrackS) is > 0 and < 40)
