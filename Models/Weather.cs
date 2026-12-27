@@ -50,11 +50,11 @@ public sealed class Weather
     /// </summary>
     private static (double Wetness, double SoakTime, double DryTime) Effect(WeatherStage stage) => stage switch
     {
-        WeatherStage.Sunny => (0, 60, 480),
-        WeatherStage.Cloudy => (0, 60, 720),
-        WeatherStage.LightRain => (0.6, 150, 960),
-        WeatherStage.Rain => (0.9, 60, 960),
-        _ => (1, 30, 960)
+        WeatherStage.Sunny => (0, 240, 480),
+        WeatherStage.Cloudy => (0, 240, 720),
+        WeatherStage.LightRain => (0.6, 600, 960),
+        WeatherStage.Rain => (0.9, 240, 960),
+        _ => (1, 120, 960)
     };
 
     private readonly TrackConditions _conditions;

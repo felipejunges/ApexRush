@@ -173,6 +173,8 @@ public sealed class TeamRadio
         _weatherSaid = _weather;
         var minutes = Math.Max(1, Math.Round(weather.TimeToSettle / 60));
         var drying = weather.Wetness < 0.05 || weather.NextChangeIn < weather.TimeToSettle ? "" : minutes <= 1 ? " The track will be dry in about a minute." : $" The track will be dry in about {minutes:0} minutes.";
+        var soakTime = minutes <= 1 ? "about a minute" : $"about {minutes:0} minutes";
+        var holds = weather.NextChangeIn >= weather.TimeToSettle; // the weather stays long enough to get there
         var level = weather.Raining || wasRaining ? RadioLevel.Necessary : RadioLevel.Normal;
         Say(level, "weather", _weather switch
         {
@@ -183,8 +185,10 @@ public sealed class TeamRadio
             WeatherStage.LightRain when wasRaining => $"The rain is easing off. If it stays like this, it will be a track for intermediates.",
             WeatherStage.LightRain => $"Light rain. The track is getting damp, and it will suit intermediates.",
             WeatherStage.Rain when wasStorm => $"The storm is over, but it's still raining. That's still for wet tyres.",
-            WeatherStage.Rain => $"It's raining. The track will be very wet in about a minute. That's for wet tyres.",
-            _ => (FormattableString)$"Thunderstorm! The track will be soaked in no time. You need wet tyres."
+            WeatherStage.Rain => holds ? $"It's raining. The track will be very wet in {soakTime}. That will be for wet tyres."
+                : (FormattableString)$"It's raining. The track is getting wetter.",
+            _ => holds ? $"Thunderstorm! The track will be soaked in {soakTime}. You will need wet tyres."
+                : (FormattableString)$"Thunderstorm! The track is getting wetter fast."
         }, 0, Kind.Urgent);
     }
 
