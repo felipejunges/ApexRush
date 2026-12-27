@@ -193,7 +193,7 @@ public partial class MenuViewModel : ViewModelBase
         get
         {
             var laps = Physics.FullTankRange / ConsumptionRate / SelectedTrack.FuelBurn / SelectedTrack.Build().Length;
-            return $"How fast tyres wear and fuel burns, for everyone. A full tank lasts about {laps:0} laps here.";
+            return $"How fast tyres wear and fuel burns, for everyone. A full tank ({Physics.TankLiters:0} L) lasts about {laps:0} laps here.";
         }
     }
 
@@ -297,10 +297,10 @@ public partial class MenuViewModel : ViewModelBase
     }
 
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(FuelText), nameof(FuelHint))]
-    private double _startFuel = 100;
+    private double _startFuel = 100; // percent of a full tank
 
     public string OpponentsText => $"{(int)Opponents} opponents";
-    public string FuelText => $"{(int)StartFuel}%";
+    public string FuelText => $"{StartFuel / 100 * Physics.TankLiters:0} L";
 
     /// <summary>The player's fastest lap on the selected track, with how it was set.</summary>
     public string RecordInfo => LapRecords.Get(SelectedTrack.Name) is { } r
@@ -327,7 +327,7 @@ public partial class MenuViewModel : ViewModelBase
             var need = Race.FuelForDistance(t, distance, laps.Count > 0 ? laps.Average() : null, ConsumptionRate) * 100;
             var source = laps.Count == 0 ? "typical for this track" : laps.Count == 1 ? "from your last clean lap" : $"from your last {laps.Count} clean laps";
             var verdict = need <= StartFuel ? "enough to go non-stop" : need > 100 ? "a pit stop will be needed" : "not enough - pit or add fuel";
-            return $"Estimated fuel for the race: ~{need:0}%, {source}  ({verdict}). Less fuel = lighter car.";
+            return $"Estimated fuel for the race: ~{need / 100 * Physics.TankLiters:0} L, {source}  ({verdict}). Less fuel = lighter car.";
         }
     }
 

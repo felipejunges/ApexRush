@@ -137,6 +137,9 @@ public static class Physics
     /// <summary>Distance (m) a full tank lasts at average consumption.</summary>
     public const double FullTankRange = 20000;
 
+    /// <summary>Size of the tank (liters), only for showing fuel: the simulation counts in tank fractions (<see cref="Car.Fuel"/>).</summary>
+    public const double TankLiters = 100;
+
     public const double CarRadius = 1.1;
 
     /// <summary>How far (m) the car's centre may go past the asphalt edge before it counts as off track.</summary>
@@ -710,6 +713,7 @@ public sealed class Car
     public double Rpm { get; private set; } = Physics.IdleRpm;
 
     // Consumables
+    /// <summary>Fuel left, as a fraction of a full tank; shown in liters (<see cref="Physics.TankLiters"/>).</summary>
     public double Fuel { get; set; } = 1.0;
     public double TyreWear { get; set; }
 

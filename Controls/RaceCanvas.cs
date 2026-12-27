@@ -1220,7 +1220,7 @@ public sealed class RaceCanvas : Control
         y += 26;
         Text(ctx, "FUEL", 24, y, 12, Hud.Grey, true);
         DrawBar(ctx, 80, y + 3, 100, p.Fuel, p.Fuel < 0.15 * p.ConsumptionRate ? Hud.Red : Hud.Yellow);
-        Text(ctx, $"{p.Fuel * 100:0}%", 290, y, 11, p.Fuel <= 0 ? Hud.Red : Hud.White, true, TextAlign.Right);
+        Text(ctx, $"{p.Fuel * Physics.TankLiters:0} L", 290, y, 11, p.Fuel <= 0 ? Hud.Red : Hud.White, true, TextAlign.Right);
 
         // Tyres
         y += 24;
@@ -1257,11 +1257,11 @@ public sealed class RaceCanvas : Control
             PitPhase.ToBox => p.CrewReady < 1 ? $"PIT LANE - crew ready in {p.CrewReadyIn:0}s" : "PIT LANE - crew ready",
             PitPhase.Service when p.PitTimer < p.CrewDelay => $"CREW GETTING READY  {p.CrewDelay - p.PitTimer:0.0}s",
             PitPhase.Service when p.PitCanLeave && p.PitTimer < p.RepairDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s - accelerate to skip",
-            PitPhase.Service when p.PitTimer < p.RepairDoneAt && p.PitTimer >= p.TyresDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * 100:0}%",
-            PitPhase.Service when p.PitTimer < p.TyresDoneAt => $"TYRES {p.TyresDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * 100:0}%",
+            PitPhase.Service when p.PitTimer < p.RepairDoneAt && p.PitTimer >= p.TyresDoneAt => $"REPAIRS {p.RepairDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * Physics.TankLiters:0} L",
+            PitPhase.Service when p.PitTimer < p.TyresDoneAt => $"TYRES {p.TyresDoneAt - p.PitTimer:0.0}s · FUEL {p.Fuel * Physics.TankLiters:0} L",
             PitPhase.Service when p.PitReleaseRequested => "RELEASED - go!",
             PitPhase.Service when p.PitServiceDone => "READY - [P] to leave the box",
-            PitPhase.Service => $"FUELLING {p.Fuel * 100:0}% - [P] release",
+            PitPhase.Service => $"FUELLING {p.Fuel * Physics.TankLiters:0} L - [P] release",
             PitPhase.ToExit => "PIT EXIT - limiter on",
             PitPhase.TowPenalty => $"TOW PENALTY {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s",
             PitPhase.Garage when p.Finished => "IN THE GARAGE - session over",
@@ -1285,13 +1285,13 @@ public sealed class RaceCanvas : Control
         var perLap = race.ExpectedFuelPerLap(p);
         var lapsBrush = Race.FuelPerLap(p) != null ? Hud.White : Hud.Grey;
         Text(ctx, "Next fuel [< >]:", 24, y, 12, Hud.Grey);
-        Text(ctx, plan.AddsFuel ? $"to {plan.Target * 100:0}%{(plan.Auto ? " auto" : "")}" : plan.Auto ? "NONE auto" : "NONE", 130, y, 12,
+        Text(ctx, plan.AddsFuel ? $"to {plan.Target * Physics.TankLiters:0} L{(plan.Auto ? " auto" : "")}" : plan.Auto ? "NONE auto" : "NONE", 130, y, 12,
             plan.Enough ? Hud.Green : Hud.Yellow, true);
         Text(ctx, $"~{plan.Target / perLap:0.0} laps", 290, y, 11, lapsBrush, false, TextAlign.Right);
         y += 20;
         var need = race.FuelNeededToFinish(p); // NaN in practice / qualifying
         Text(ctx, "To finish:", 24, y, 12, Hud.Grey);
-        Text(ctx, double.IsNaN(need) ? "-" : $"need {need * 100:0}%", 130, y, 12, double.IsNaN(need) ? Hud.Grey : p.Fuel >= need ? Hud.Green : Hud.Yellow, true);
+        Text(ctx, double.IsNaN(need) ? "-" : $"need {need * Physics.TankLiters:0} L", 130, y, 12, double.IsNaN(need) ? Hud.Grey : p.Fuel >= need ? Hud.Green : Hud.Yellow, true);
         Text(ctx, $"now ~{p.Fuel / perLap:0.0} laps", 290, y, 11, p.Fuel <= 0 ? Hud.Red : lapsBrush, false, TextAlign.Right);
     }
 
@@ -1588,7 +1588,7 @@ public sealed class RaceCanvas : Control
         DrawBar(ctx, x + 80, y + 39, 220, p.Fuel, enough ? Hud.Green : Hud.Yellow);
         if (need <= 1)
             ctx.FillRectangle(Hud.White, new Rect(x + 80 + 220 * Math.Clamp(need, 0, 1) - 1, y + 35, 2, 18));
-        Text(ctx, double.IsNaN(need) ? $"{p.Fuel * 100:0}%" : $"{p.Fuel * 100:0}% / need ~{Math.Min(need, 9.99) * 100:0}%", x + width - 16, y + 36, 12,
+        Text(ctx, double.IsNaN(need) ? $"{p.Fuel * Physics.TankLiters:0} L" : $"{p.Fuel * Physics.TankLiters:0} L / need ~{Math.Min(need, 9.99) * Physics.TankLiters:0} L", x + width - 16, y + 36, 12,
             enough ? Hud.Green : Hud.White, true, TextAlign.Right);
 
         // Repairs (only when the car came in damaged); the driver can skip the rest once the tyres and fuel are done

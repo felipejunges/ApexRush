@@ -1277,7 +1277,7 @@ public sealed class Race
     private static double AutoFuelTarget(double fuel, double need) =>
         double.IsNaN(need) || need <= fuel ? fuel : Math.Min(1, Math.Ceiling((need + 0.02) / PitFuelStep) * PitFuelStep);
 
-    /// <summary>More / less fuel at the player's next stop, in 5% steps of the tank level; also while the crew is fuelling.</summary>
+    /// <summary>More / less fuel at the player's next stop, in steps of 5 L (<see cref="PitFuelStep"/>); also while the crew is fuelling.</summary>
     public void ChangeNextFuel(int direction)
     {
         var p = Player;
@@ -1320,7 +1320,7 @@ public sealed class Race
         else if (p.PitTimer < p.TyresDoneAt)
             Message("Fuelling stopped - releasing as soon as the tyres are on", Color.FromRgb(255, 220, 80), 2.5);
         if (shortOfFuel)
-            Message($"Warning: {p.Fuel * 100:0}% may not be enough to finish (need ~{FuelNeededToFinish(p) * 100:0}%)",
+            Message($"Warning: {p.Fuel * Physics.TankLiters:0} L may not be enough to finish (need ~{FuelNeededToFinish(p) * Physics.TankLiters:0} L)",
                 Color.FromRgb(255, 120, 60), 4);
     }
 
@@ -1393,7 +1393,7 @@ public sealed class Race
     {
         var work = new List<string>();
         if (car.PitChangeTyres) work.Add($"{Physics.CompoundName(car.NextCompound)} tyres");
-        if (car.PitRefuelTarget > car.Fuel + 1e-6) work.Add($"fuel to {car.PitRefuelTarget * 100:0}%");
+        if (car.PitRefuelTarget > car.Fuel + 1e-6) work.Add($"fuel to {car.PitRefuelTarget * Physics.TankLiters:0} L");
         if (car.PitRepairTime > 0.05) work.Add("repairs");
         return work.Count == 0 ? "No work planned" : string.Join(", ", work);
     }

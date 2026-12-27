@@ -347,12 +347,12 @@ public sealed class TeamRadio
         var usual = _race.ExpectedFuelPerLap(p);
         var laps = p.Fuel / usual;
         if (_lap > 1 && used > usual * 1.06 && !_race.VscActive)
-            Say(RadioLevel.Normal, "fueluse", $"You used {used * 100:0.0}% on that lap, more than usual. Lift a little before the corners.", 150);
+            Say(RadioLevel.Normal, "fueluse", $"You used {used * Physics.TankLiters:0.0} liters on that lap, more than usual. Lift a little before the corners.", 150);
         var time = MathUtil.FormatTime(p.LastLap).Replace(',', '.');
         var off = p.LastLap - p.BestLap;
         var best = _lap < 2 || off >= 10 ? "" : off <= 0.0005 ? F($"{time}, your best lap. ") : F($"{time}, {off:0.0} s off your best. ");
-        Say(RadioLevel.Everything, "lapreport", $"{best}You used {used * 100:0.0}% fuel. {p.Fuel * 100:0}% left, good for {laps:0.0} laps.", 0);
-        if (_lap % 3 == 0) Say(RadioLevel.Normal, "fuelleft", $"Fuel {p.Fuel * 100:0}%, good for {laps:0.0} laps.", 100);
+        Say(RadioLevel.Everything, "lapreport", $"{best}You used {used * Physics.TankLiters:0.0} liters of fuel. {p.Fuel * Physics.TankLiters:0} liters left, good for {laps:0.0} laps.", 0);
+        if (_lap % 3 == 0) Say(RadioLevel.Normal, "fuelleft", $"Fuel {p.Fuel * Physics.TankLiters:0} liters, good for {laps:0.0} laps.", 100);
         if (RadioSettings.Level == RadioLevel.Everything) _lastSaid["fuelleft"] = _race.Time; // already part of the lap report
     }
 
@@ -494,12 +494,12 @@ public sealed class TeamRadio
         if (!p.PitRequested || p.InPitLane || p.Finished) return;
         var plan = _race.PlayerFuelPlan();
         if (!plan.Enough && !plan.Auto && plan.Need <= 1)
-            Say(RadioLevel.Necessary, "fuelset", $"Careful, that fuel won't reach the finish. We need {plan.Need * 100:0}%.", 10, Kind.Urgent);
+            Say(RadioLevel.Necessary, "fuelset", $"Careful, that fuel won't reach the finish. We need {plan.Need * Physics.TankLiters:0} liters.", 10, Kind.Urgent);
         else
         {
             var tyres = p.KeepTyres ? "No tyres"
                 : p.NextCompound switch { TyreCompound.Soft => "Soft tyres", TyreCompound.Hard => "Hard tyres", TyreCompound.Intermediate => "Intermediates", _ => "Wet tyres" };
-            var fuel = plan.AddsFuel ? F($"fuel to {plan.Target * 100:0}%") : "no fuel";
+            var fuel = plan.AddsFuel ? F($"fuel to {plan.Target * Physics.TankLiters:0} liters") : "no fuel";
             Say(RadioLevel.Normal, "copy", $"Copy. {tyres}, {fuel}.", 5, Kind.Urgent);
         }
     }
@@ -519,7 +519,7 @@ public sealed class TeamRadio
         }
         if (window is { } w && !(NearlyEnoughFuel(p) && lap < w.Latest))
         {
-            var fill = _race.PlayerFuelPlan() is { AddsFuel: true, Auto: true } plan ? F($" We'll fill to {plan.Target * 100:0}%.") : "";
+            var fill = _race.PlayerFuelPlan() is { AddsFuel: true, Auto: true } plan ? F($" We'll fill to {plan.Target * Physics.TankLiters:0} liters.") : "";
             if (lap >= w.Latest)
                 Say(RadioLevel.Necessary, "box", $"Box this lap! There is no fuel for another one.{fill}", 0, Kind.Urgent);
             else if (lap >= w.Earliest && _race.VscActive)
