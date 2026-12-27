@@ -275,7 +275,7 @@ public partial class MenuViewModel : ViewModelBase
             var (text, start) = Conditions switch
             {
                 TrackConditions.Wet => ("It rains all the time.", (WeatherStage?)WeatherStage.Rain),
-                TrackConditions.Random => ("Any weather at the start, from sunny to a thunderstorm, and it may change at any time: your crew has the forecast for 5, 10 and 15 minutes ahead. If your starting tyres do not suit the start, the team changes them.", null),
+                TrackConditions.Random => ("Any weather at the start, from sunny to a thunderstorm, and it may change at any time: your crew has the forecast for the next three changes. If your starting tyres do not suit the start, the team changes them.", null),
                 TrackConditions.Custom => (WeatherChanges.Count == 0 ? "Stays like this for the whole session."
                     : "Minutes count from the start of the session, in any order." + (IsRaceSession && IsStartQualify ? " Qualifying and the race both follow the list." : "") + RaceTimeText,
                     StartWeather),

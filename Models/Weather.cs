@@ -115,8 +115,11 @@ public sealed class Weather
         if (CanChange) Stage = Step(step);
     }
 
-    /// <summary>The pit crew has the forecast for these moments (minutes from now).</summary>
-    public static readonly int[] ForecastMinutes = [5, 10, 15];
+    /// <summary>The forecast shows this many changes.</summary>
+    public const int ForecastCount = 3;
+
+    /// <summary>Minutes between the entries that fill up the forecast when fewer changes are left; also how early the radio announces a change.</summary>
+    public const int ForecastStep = 5;
 
     /// <summary>In God mode the driver makes the weather: there is nothing to forecast.</summary>
     public bool HasForecast => !CanChange;
@@ -127,6 +130,26 @@ public sealed class Weather
         var stage = Stage;
         for (var i = _next; i < Plan.Count && Plan[i].Minute * 60 <= _time + seconds; i++) stage = Plan[i].Stage;
         return stage;
+    }
+
+    /// <summary>
+    /// The next <see cref="ForecastCount"/> changes: the weather and the seconds until it comes. When fewer are left, the
+    /// last weather is repeated, each time <see cref="ForecastStep"/> minutes later (IsChange false).
+    /// </summary>
+    public List<(WeatherStage Stage, double In, bool IsChange)> NextStages()
+    {
+        var list = new List<(WeatherStage Stage, double In, bool IsChange)>(ForecastCount);
+        var (stage, at) = (Stage, 0.0);
+        for (var i = _next; i < Plan.Count && list.Count < ForecastCount; i++)
+        {
+            if (i + 1 < Plan.Count && Plan[i + 1].Minute <= Plan[i].Minute) continue; // replaced in the same minute
+            if (Plan[i].Stage == stage) continue; // the menu allows a "change" to the same weather
+            (stage, at) = (Plan[i].Stage, Math.Max(0, Plan[i].Minute * 60 - _time));
+            list.Add((stage, at, true));
+        }
+
+        while (list.Count < ForecastCount) list.Add((stage, at += ForecastStep * 60, false));
+        return list;
     }
 
     /// <summary>Seconds until the next change in the plan (infinite: none).</summary>

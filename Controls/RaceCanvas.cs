@@ -1289,9 +1289,9 @@ public sealed class RaceCanvas : Control
             plan.Enough ? Hud.Green : Hud.Yellow, true);
         Text(ctx, $"~{plan.Target / perLap:0.0} laps", 290, y, 11, lapsBrush, false, TextAlign.Right);
         y += 20;
-        var need = race.FuelNeededToFinish(p); // NaN in practice / qualifying
+        var need = race.FuelNeededToFinish(p); // NaN in practice / qualifying; shown: only what is missing in the tank, rounded up
         Text(ctx, "To finish:", 24, y, 12, Hud.Grey);
-        Text(ctx, double.IsNaN(need) ? "-" : $"need {need * Physics.TankLiters:0} L", 130, y, 12, double.IsNaN(need) ? Hud.Grey : p.Fuel >= need ? Hud.Green : Hud.Yellow, true);
+        Text(ctx, double.IsNaN(need) ? "-" : $"add {Math.Ceiling(Math.Max(0, need - p.Fuel) * Physics.TankLiters):0} L", 130, y, 12, double.IsNaN(need) ? Hud.Grey : p.Fuel >= need ? Hud.Green : Hud.Yellow, true);
         Text(ctx, $"now ~{p.Fuel / perLap:0.0} laps", 290, y, 11, p.Fuel <= 0 ? Hud.Red : lapsBrush, false, TextAlign.Right);
     }
 
@@ -1362,7 +1362,7 @@ public sealed class RaceCanvas : Control
     private const double WeatherStripHeight = 46;
 
     /// <summary>
-    /// The strip under the minimap: the weather now, the pit crew's forecast, and the water on the track with where it is going.
+    /// The strip under the minimap: the weather now, the next three changes with the time left until each, and the water on the track with where it is going.
     /// </summary>
     private void DrawWeather(DrawingContext ctx, double x, double y)
     {
@@ -1375,12 +1375,19 @@ public sealed class RaceCanvas : Control
 
         WeatherIcon.Draw(ctx, weather.Stage, IconAt(0));
         Label(0, "NOW", Hud.White);
-        for (var i = 0; i < Weather.ForecastMinutes.Length; i++)
+        var forecast = weather.NextStages();
+        for (var i = 0; i < forecast.Count; i++)
         {
-            var minutes = Weather.ForecastMinutes[i];
-            if (weather.HasForecast) WeatherIcon.Draw(ctx, weather.Forecast(minutes * 60), IconAt(i + 1));
-            else Text(ctx, "--", x + (i + 1.5) * cell, y + 9, 12, Hud.Grey, true, TextAlign.Center);
-            Label(i + 1, $"{minutes} min", Hud.Grey);
+            if (!weather.HasForecast)
+            {
+                Text(ctx, "--", x + (i + 1.5) * cell, y + 9, 12, Hud.Grey, true, TextAlign.Center);
+                continue;
+            }
+
+            var (stage, seconds, _) = forecast[i];
+            var minutes = Math.Ceiling(seconds / 60);
+            WeatherIcon.Draw(ctx, stage, IconAt(i + 1));
+            Label(i + 1, seconds < 60 ? $"{Math.Ceiling(seconds):0} s" : minutes < 100 ? $"{minutes:0} min" : $"{minutes:0}m", Hud.Grey);
         }
 
         var wet = weather.Wetness;

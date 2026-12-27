@@ -42,7 +42,7 @@ public sealed class TeamRadio
 
     private WeatherStage _weather, _weatherSaid;
     private double _weatherAt;
-    private WeatherStage _forecast; // for the first of Weather.ForecastMinutes
+    private WeatherStage _forecast; // for Weather.ForecastStep minutes from now
     private bool _forecastSaid;
     private double _lapFuel = double.NaN; // tank at the start of the lap; NaN: this lap does not count (pits)
 
@@ -50,7 +50,7 @@ public sealed class TeamRadio
     {
         _race = race;
         _weather = _weatherSaid = race.Weather.Stage;
-        _forecast = race.Weather.Forecast(Weather.ForecastMinutes[0] * 60);
+        _forecast = race.Weather.Forecast(Weather.ForecastStep * 60);
     }
 
     /// <summary>The last message sent (it stays readable after <see cref="IsTalking"/> ends).</summary>
@@ -201,18 +201,16 @@ public sealed class TeamRadio
         {
             _forecastSaid = true;
             var parts = new List<string>();
-            var last = weather.Stage;
-            foreach (var m in Weather.ForecastMinutes)
+            foreach (var (stage, seconds, isChange) in weather.NextStages())
             {
-                var stage = weather.Forecast(m * 60);
-                if (stage != last) parts.Add($"{InWords(stage)} in {m} minutes");
-                last = stage;
+                var m = (int)Math.Ceiling(seconds / 60); // as on the HUD
+                if (isChange && m <= Weather.ForecastCount * Weather.ForecastStep) parts.Add($"{InWords(stage)} in {m} minute{(m == 1 ? "" : "s")}");
             }
 
             if (parts.Count > 0) Say(RadioLevel.Normal, "forecast", $"The forecast: {string.Join(", ", parts)}.", 0);
         }
 
-        var ahead = Weather.ForecastMinutes[0];
+        const int ahead = Weather.ForecastStep;
         var next = weather.Forecast(ahead * 60);
         if (next == _forecast) return;
         var before = _forecast;
