@@ -13,6 +13,7 @@ namespace ApexRush.Models;
 public sealed record MenuSettings
 {
     public string Track { get; init; } = "";
+    public string? PlayerName { get; init; } = RaceSettings.DefaultPlayerName;
     public SessionType Session { get; init; } = SessionType.Race;
     public StartPosition StartPosition { get; init; } = StartPosition.Middle;
     public Difficulty Difficulty { get; init; } = Difficulty.Medium;

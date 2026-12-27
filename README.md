@@ -6,7 +6,7 @@ A top-down racing game made for quick, casual fun, with a few of the rules of Fo
 
 ## The idea
 
-Pick a track, pick a difficulty, and race. A session should take minutes, not hours. It is not a simulator: you get a taste of race weekend strategy without the hassle.
+Type your driver name, pick a track, pick a difficulty, and race. A session should take minutes, not hours. It is not a simulator: you get a taste of race weekend strategy without the hassle.
 
 ## F1-style rules in the game
 

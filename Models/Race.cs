@@ -64,6 +64,21 @@ public sealed record RaceSettings
     public required TrackDefinition Track { get; init; }
     public Difficulty Difficulty { get; init; } = Difficulty.Medium;
     public int Opponents { get; init; } = 7;
+
+    public const string DefaultPlayerName = "Player";
+    public const int MaxPlayerNameLength = 12;
+
+    /// <summary>The player's driver name, as chosen in the menu.</summary>
+    public string PlayerName { get; init; } = DefaultPlayerName;
+
+    /// <summary>A name that can be shown: no extra spaces, not too long, and the default when nothing was typed.</summary>
+    public static string CleanPlayerName(string? name)
+    {
+        var clean = string.Join(' ', (name ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (clean.Length > MaxPlayerNameLength) clean = clean[..MaxPlayerNameLength].TrimEnd();
+        return clean.Length == 0 ? DefaultPlayerName : clean;
+    }
+
     public RaceMode Mode { get; init; } = RaceMode.Laps;
     public int Laps { get; init; } = 5;
     public int Minutes { get; init; } = 5;
@@ -148,7 +163,7 @@ public sealed class Race
             Car car;
             if (e.IsPlayer)
             {
-                car = new Car("YOU", e.Color, true)
+                car = new Car(e.Name, e.Color, true)
                 {
                     Compound = StartTyres(settings),
                     Fuel = Math.Clamp(settings.StartFuel, 0.05, 1),
@@ -211,8 +226,9 @@ public sealed class Race
 
     private List<DriverEntry> GenerateField(RaceSettings settings)
     {
-        var names = DriverNames.OrderBy(_ => _rnd.Next()).ToList();
-        var field = new List<DriverEntry> { new("YOU", Color.FromRgb(230, 30, 30), true, 0) };
+        // No computer driver with the player's name.
+        var names = DriverNames.Where(n => !n.Equals(settings.PlayerName, StringComparison.OrdinalIgnoreCase)).OrderBy(_ => _rnd.Next()).ToList();
+        var field = new List<DriverEntry> { new(settings.PlayerName, Color.FromRgb(230, 30, 30), true, 0) };
         for (var i = 0; i < settings.Opponents; i++)
             field.Add(new DriverEntry(names[i % names.Count], Colors[i % Colors.Length], false, _rnd.Next()));
         return field;

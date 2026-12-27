@@ -39,6 +39,7 @@ public partial class MenuViewModel : ViewModelBase
     /// <summary>Selects the options saved when the last session started. Anything unknown or out of range falls back to a valid choice.</summary>
     private void Select(MenuSettings o)
     {
+        PlayerName = RaceSettings.CleanPlayerName(o.PlayerName);
         IsRaceSession = o.Session != SessionType.Practice;
         IsStartFirst = o.StartPosition == StartPosition.First;
         IsStartLast = o.StartPosition == StartPosition.Last;
@@ -116,6 +117,9 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(TrackInfo), nameof(FuelHint), nameof(ConsumptionHint), nameof(QualifyingInfo), nameof(RecordInfo), nameof(ConditionsHint))]
     private TrackDefinition _selectedTrack;
+
+    // Driver
+    [ObservableProperty] private string? _playerName = RaceSettings.DefaultPlayerName;
 
     // Session
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(IsPractice), nameof(StartButtonText), nameof(HasGhostOption), nameof(ConditionsHint))]
@@ -338,8 +342,10 @@ public partial class MenuViewModel : ViewModelBase
     private void StartRace()
     {
         var difficulty = IsEasy ? Difficulty.Easy : IsHard ? Difficulty.Hard : Difficulty.Medium;
+        PlayerName = RaceSettings.CleanPlayerName(PlayerName); // show what is really used
         var settings = new RaceSettings
         {
+            PlayerName = PlayerName,
             Session = IsRaceSession ? SessionType.Race : SessionType.Practice,
             StartPosition = IsStartFirst ? StartPosition.First
                 : IsStartLast ? StartPosition.Last
@@ -366,6 +372,7 @@ public partial class MenuViewModel : ViewModelBase
         new MenuSettings
         {
             Track = settings.Track.Name,
+            PlayerName = settings.PlayerName,
             Session = settings.Session,
             StartPosition = settings.StartPosition,
             Difficulty = settings.Difficulty,

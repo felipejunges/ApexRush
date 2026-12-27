@@ -971,6 +971,15 @@ public sealed class RaceCanvas : Control
         return new Size(ft.Width, ft.Height);
     }
 
+    /// <summary>Text in a smaller size when it would be wider than <paramref name="maxWidth"/> (long driver names).</summary>
+    private static void FitText(DrawingContext ctx, string text, double x, double y, double size, double maxWidth, IBrush brush, bool bold = false,
+        TextAlign align = TextAlign.Left)
+    {
+        var width = TextCache.Get(text, size, brush, bold).Width;
+        var fitted = width > maxWidth ? Math.Max(6, Math.Floor(size * maxWidth / width * 2) / 2) : size;
+        Text(ctx, text, x, y + (size - fitted) * 0.6, fitted, brush, bold, align);
+    }
+
     private static IBrush CompoundBrush(TyreCompound c) => c switch { TyreCompound.Soft => Hud.Red, TyreCompound.Hard => Hud.White, TyreCompound.Intermediate => Hud.Green, _ => Hud.Blue };
 
     private static string CompoundLetter(TyreCompound c) => Physics.CompoundName(c)[..1];
@@ -1097,7 +1106,7 @@ public sealed class RaceCanvas : Control
         Text(ctx, race.FlagOut ? "CHEQUERED FLAG" : "STANDINGS", x + 12, 18, 12, race.FlagOut ? Hud.Yellow : Hud.Grey, true);
         Text(ctx, "LAP", x + 130, 19, 10, Hud.Grey, true, TextAlign.Center);
         Text(ctx, "STINT", x + 146, 19, 10, Hud.Grey, true); // tyre and laps since the last pit stop
-        Text(ctx, _gapsToLeader ? "TO LEADER" : "TO YOU", x + width - 12, 19, 10, Hud.Grey, true, TextAlign.Right);
+        FitText(ctx, _gapsToLeader ? "TO LEADER" : $"TO {race.Player.Name.ToUpperInvariant()}", x + width - 12, 19, 10, 88, Hud.Grey, true, TextAlign.Right);
         var leaderLap = race.Standings.Count > 0 ? race.CurrentLap(race.Standings[0]) : 1;
         for (var i = 0; i < race.Standings.Count; i++)
         {
@@ -1106,7 +1115,7 @@ public sealed class RaceCanvas : Control
             if (c.IsPlayer) ctx.FillRectangle(Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
-            Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
+            FitText(ctx, c.Name, x + 40, y, 13, 74, Hud.White, c.IsPlayer);
             var lap = race.CurrentLap(c);
             Text(ctx, $"{lap}", x + 130, y + 1, 11, lap < leaderLap ? Hud.Grey : Hud.White, false, TextAlign.Center); // grey: lapped
             Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true);
@@ -1136,7 +1145,7 @@ public sealed class RaceCanvas : Control
             if (c.IsPlayer) ctx.FillRectangle(Hud.Highlight, new Rect(x + 4, y - 2, width - 8, rowH), 4);
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
-            Text(ctx, c.Name, x + 40, y, 13, Hud.White, c.IsPlayer);
+            FitText(ctx, c.Name, x + 40, y, 13, 74, Hud.White, c.IsPlayer);
             var (tag, tagBrush) = c.Pit == PitPhase.Garage ? ("PIT", Hud.Grey)
                 : c.Pit == PitPhase.TowPenalty ? ("TOW", Hud.Orange)
                 : c.InPitLane ? ("PIT", Hud.Yellow)
@@ -1666,7 +1675,7 @@ public sealed class RaceCanvas : Control
         var y = Math.Max(10, h / 2 - height / 2);
         ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 12);
         var pos = race.PositionOf(race.Player);
-        Text(ctx, double.IsNaN(race.Player.BestLap) ? "NO TIME SET - you start from the back" : pos == 1 ? "POLE POSITION!" : $"YOU QUALIFIED P{pos}",
+        Text(ctx, double.IsNaN(race.Player.BestLap) ? "NO TIME SET - you start from the back" : pos == 1 ? "POLE POSITION!" : $"{race.Player.Name.ToUpperInvariant()} QUALIFIED P{pos}",
             w / 2, y + 14, 30, pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
 
         var f = width / 640;
@@ -1704,7 +1713,7 @@ public sealed class RaceCanvas : Control
         var y = Math.Max(10, h / 2 - height / 2);
         ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 12);
         var pos = race.PositionOf(race.Player);
-        Text(ctx, pos == 1 ? "VICTORY!" : $"YOU FINISHED P{pos}", w / 2, y + 14, 30, pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
+        Text(ctx, pos == 1 ? "VICTORY!" : $"{race.Player.Name.ToUpperInvariant()} FINISHED P{pos}", w / 2, y + 14, 30, pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
 
         var cols = new[] { 20.0, 60, 210, 300, 440, 580, 660 };
         var hy = y + 62;

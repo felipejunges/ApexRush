@@ -86,7 +86,11 @@
                             FontSize="20" FontWeight="Black" Background="#D7263D" Foreground="White" Margin="0,16,0,0"/>
                     <ScrollViewer>
                         <StackPanel>
-                            <TextBlock Classes="h2" Text="SESSION" Margin="0,0,0,6"/>
+                            <TextBlock Classes="h2" Text="DRIVER NAME" Margin="0,0,0,6"/>
+                            <TextBox Text="{Binding PlayerName}" MaxLength="{x:Static m:RaceSettings.MaxPlayerNameLength}"
+                                     Watermark="{x:Static m:RaceSettings.DefaultPlayerName}"/>
+
+                            <TextBlock Classes="h2" Text="SESSION"/>
                             <StackPanel Orientation="Horizontal">
                                 <RadioButton GroupName="session" Content="Race" IsChecked="{Binding IsRaceSession}"/>
                                 <RadioButton GroupName="session" Content="Practice" IsChecked="{Binding IsPractice}"/>
