@@ -568,7 +568,7 @@ public sealed class TeamRadio
     {
         var t = _race.Track;
         var pace = Pace(p);
-        var lane = t.PitExitS - t.PitEntryS;
+        var lane = (t.PitLimitEndS < t.PitReleaseS ? t.PitLimitEndS : t.PitExitS) - t.PitEntryS; // with the limiter on
         var plan = _race.PlayerFuelPlan();
         var work = Math.Max((plan.Target - plan.Arrive) / Physics.RefuelRate, p.Damage * Physics.FullRepairTime);
         if (!p.KeepTyres || p.HasLostWheel) work = Math.Max(work, Physics.TyreChangeTime);

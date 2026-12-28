@@ -47,7 +47,25 @@ public sealed class SafetyCar
     private double ParkingS => _track.PitBoxesEndS - 7;
 
     /// <summary>How long (s) it needs from its parking place to the track: 3.2 s on most tracks, longer where the pit road is.</summary>
-    public double TimeToTrack => (_track.PitReleaseS - ParkingS) / Physics.PitSpeedLimit + 1.85;
+    public double TimeToTrack => _timeToTrack ??= MeasureTimeToTrack();
+
+    private double? _timeToTrack;
+
+    private double MeasureTimeToTrack()
+    {
+        double s = ParkingS, speed = 0, time = 0;
+        const double dt = 0.02;
+        for (; s < _track.PitReleaseS && time < 60; time += dt)
+        {
+            speed = Math.Min(speed + Acceleration * dt, PitExitSpeed(s, 1));
+            s += speed * dt;
+        }
+
+        return time;
+    }
+
+    private double PitExitSpeed(double s, double wetGrip) => s < _track.PitLimitEndS ? Physics.PitSpeedLimit
+        : Math.Min(Physics.VscSpeed, _track.PitExitSpeed(s, Physics.BaseGrip * CornerGrip * wetGrip, Braking * 0.8));
 
     private void Park()
     {
@@ -81,7 +99,7 @@ public sealed class SafetyCar
         switch (_place)
         {
             case Place.Leaving:
-                target = _speed <= 0 && CarLeavingPits(cars) ? 0 : Physics.PitSpeedLimit;
+                target = _speed <= 0 && CarLeavingPits(cars) ? 0 : PitExitSpeed(_s, wetGrip);
                 var out_ = Math.Clamp((_s - _leftFrom) / 15, 0, 1);
                 lateral = _track.PitBoxLateral + (_track.PitExitPath(_s) - _track.PitBoxLateral) * out_ * out_ * (3 - 2 * out_);
                 sideways = double.PositiveInfinity;

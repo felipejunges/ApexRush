@@ -1125,6 +1125,9 @@ public sealed class Car
 
     public SpeedBreakdown Dbg { get; } = new();
 
+    /// <summary>On its way out of the pits, past the end of the speed limit.</summary>
+    public bool PastPitLimit(Track track) => (Pit is PitPhase.ToExit or PitPhase.DriveThrough) && track.SignedS(TrackS) >= track.PitLimitEndS;
+
     public double MaxLateral(bool offTrack) => Physics.BaseGrip * Grip * (offTrack ? 0.55 : 1.0) * (HasLostWheel ? Physics.WheelLossGrip : 1);
 
     public void Update(double dt, Track track, bool raceStarted)
@@ -1167,7 +1170,8 @@ public sealed class Car
         if (OffTrack) top *= 0.42;
         if (HasLostWheel) top = Math.Min(top, Physics.WheelLossTopSpeed);
         if (Fuel <= 0 && Finished) top = 12; // dry on the cool-down lap: limps back
-        if (InPitLane) top = Math.Min(top, Physics.PitSpeedLimit); // pit limiter
+        var limiter = InPitLane && !PastPitLimit(track);
+        if (limiter) top = Math.Min(top, Physics.PitSpeedLimit); // pit limiter
         else top = Math.Min(top, SpeedCap); // virtual safety car
 
         var accel = 0.0;
@@ -1205,7 +1209,7 @@ public sealed class Car
         dbg.AiTop = Ai?.TopSpeedFactor ?? 1;
         dbg.OffTrackTop = OffTrack ? 0.42 : 1;
         dbg.FuelEmpty = EngineStopped;
-        dbg.PitLimiter = InPitLane;
+        dbg.PitLimiter = limiter;
         dbg.KersHarvest = KersCoastHarvesting && brake == 0 ? Physics.KersCoastDecel : 0;
         dbg.Throttle = throttle;
         dbg.Kers = kers;

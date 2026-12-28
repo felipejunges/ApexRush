@@ -291,6 +291,7 @@ public sealed class Race
     /// <summary>Leaves the garage for a run. Computer drivers get fresh tyres, fuel for the run and a lap plan.</summary>
     private void LeaveGarage(Car car)
     {
+        if (car.IsPlayer) _limiterOffSaid = false;
         car.Pit = PitPhase.ToExit;
         car.Speed = 2;
         car.LapValid = false;
@@ -1093,6 +1094,7 @@ public sealed class Race
 
     private void EnterPitLane(Car car)
     {
+        if (car.IsPlayer) _limiterOffSaid = false;
         car.DriveThroughPlanned = false;
         if (DriveThroughDue(car) && !car.PitRequested)
         {
@@ -1188,7 +1190,7 @@ public sealed class Race
                 }
 
                 SteerAlong(car, s, ss => ss < Track.PitLaneEndS ? Track.PitRoadLateral(ss, Track.PitDriveLateral) : Track.PitExitPath(ss));
-                SetSpeed(car, Physics.PitSpeedLimit);
+                SetSpeed(car, PitRoadSpeed(car));
                 break;
             case PitPhase.ToExit:
             {
@@ -1206,7 +1208,7 @@ public sealed class Race
                     ? Track.PitDriveLateral + (Track.PitBoxLateral - Track.PitDriveLateral) * Math.Clamp(1 - (ss - boxS) / 12, 0, 1)
                     : Track.PitExitPath(ss);
                 SteerAlong(car, s, lateralAt);
-                SetSpeed(car, Physics.PitSpeedLimit);
+                SetSpeed(car, PitRoadSpeed(car));
                 break;
             }
         }
@@ -1253,6 +1255,21 @@ public sealed class Race
         var v = Math.Max(car.Speed, 0.5);
         car.Steer = MathUtil.Clamp(kappa * v / Physics.YawPerSteer(v), -1, 1);
     }
+
+    /// <summary>The limit, and after its end (a long exit road) what the bends allow.</summary>
+    private double PitRoadSpeed(Car car)
+    {
+        if (!car.PastPitLimit(Track)) return Physics.PitSpeedLimit;
+        if (car.IsPlayer && car.Ai == null && !_limiterOffSaid && Track.PitLimitEndS < Track.PitReleaseS)
+        {
+            _limiterOffSaid = true;
+            Message("Limiter off", Color.FromRgb(120, 255, 120), 2);
+        }
+
+        return Track.PitExitSpeed(Track.SignedS(car.TrackS), car.MaxLateral(false) * 0.7, 8);
+    }
+
+    private bool _limiterOffSaid; // on this visit to the pits
 
     private static void SetSpeed(Car car, double target)
     {

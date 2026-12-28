@@ -385,7 +385,7 @@ public sealed class Track
                     }
                 }
 
-                lastCorner = cornerS;
+                if (drop >= 6) lastCorner = cornerS; // a short lift in a fast bend is not a corner before this one
                 top = -1;
             }
         }
@@ -733,6 +733,34 @@ public sealed class Track
 
     /// <summary>The driver takes over here (signed distance from the start line): out of the pit lane, but still clear of the track.</summary>
     public double PitReleaseS => PitExitS - 22;
+
+    /// <summary>The pit speed limit ends here: where the pit lane ends, or just after the last box when a long exit road follows (Canada).</summary>
+    public double PitLimitEndS => Definition.PitExitAfter > 0 ? PitBoxesEndS + 6 : PitReleaseS;
+
+    private double[]? _pitExitBend; // curvature of the way out, every 2 m from PitLimitEndS
+
+    /// <summary>The speed for the way out of the pits after the limit, with this much sideways grip (m/s²), braking in time for the bends.</summary>
+    public double PitExitSpeed(double s, double grip, double braking)
+    {
+        if (_pitExitBend == null)
+        {
+            var bend = new double[(int)((PitExitLineEndS - PitLimitEndS) / 2) + 1];
+            for (var i = 0; i < bend.Length; i++)
+            {
+                var at = PitLimitEndS + i * 2;
+                Vec2 a = PitPointAt(at - 6, PitExitPath(at - 6)), b = PitPointAt(at, PitExitPath(at)), c = PitPointAt(at + 6, PitExitPath(at + 6));
+                bend[i] = Math.Abs(MathUtil.WrapAngle((c - b).Angle - (b - a).Angle)) / Math.Max(1, (c - a).Length / 2);
+            }
+
+            _pitExitBend = bend;
+        }
+
+        var speed = Physics.TopSpeed;
+        var from = Math.Max(0, (int)((s - PitLimitEndS) / 2));
+        for (var i = from; i < Math.Min(_pitExitBend.Length, from + 80); i++)
+            speed = Math.Min(speed, Math.Sqrt(grip / Math.Max(_pitExitBend[i], 1e-4) + 2 * braking * (i - from) * 2));
+        return speed;
+    }
 
     /// <summary>The pit exit line begins at the end of the pit wall...</summary>
     public double PitExitLineStartS => PitLaneEndS + 8;

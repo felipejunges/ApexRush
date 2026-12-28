@@ -61,6 +61,7 @@ public sealed class TrackVisual
     /// <summary>Centre line of each sector (<see cref="Track.SectorAt"/>), for the minimap.</summary>
     public Geometry[] SectorLines { get; }
 
+    private static readonly IPen _pitLimitPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(80, 230, 110)), 0.8);
     private readonly RibbonMesh _runOffArea = new();
     private static readonly Color RunOffAreaColor = Color.FromRgb(92, 93, 100); // a little lighter than the track
 
@@ -349,6 +350,8 @@ public sealed class TrackVisual
 
         DrawJunction(ctx);
         PaintLabel(ctx, view, "PIT IN", tr.PitEntryS + 18, tr.PitRoadLateral(tr.PitEntryS + 18, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 220, 60), inPits: true);
+        if (tr.PitLimitEndS < tr.PitReleaseS) // end of the speed limit: a line across the pit road
+            ctx.DrawLine(_pitLimitPen, P(tr.PitPointAt(tr.PitLimitEndS, tr.PitOffset - 4)), P(tr.PitPointAt(tr.PitLimitEndS, tr.PitOffset + 4)));
         PaintLabel(ctx, view, "PIT OUT", tr.PitExitS - 22, tr.PitRoadLateral(tr.PitExitS - 22, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 255, 255), inPits: true);
 
         // DRS: dashed detection line before the zone, then zone start/end lines, dashed edges and painted labels.
