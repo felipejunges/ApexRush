@@ -495,16 +495,27 @@ public sealed class Track
 
     private void BuildPitShortcuts()
     {
-        foreach (var (from, to) in Definition.PitShortcuts)
+        foreach (var (from, to, via) in Definition.PitShortcuts)
         {
-            Vec2 a = PointAt(from, PitRoadLateral(from, PitOffset)), b = PointAt(to, PitRoadLateral(to, PitOffset));
-            var reach = (b - a).Length;
-            Vec2 ta = TangentAt(from) * reach, tb = TangentAt(to) * reach;
+            // A smooth curve through the points, leaving and meeting the pit road beside the track in its direction.
+            Vec2[] p = [PointAt(from, PitRoadLateral(from, PitOffset)), .. via.Select(v => new Vec2(v.X, v.Y)), PointAt(to, PitRoadLateral(to, PitOffset))];
+            var legs = p.Length - 1;
+            Vec2 Direction(int k)
+            {
+                if (k == 0 || k == legs) return LaneDirection(k == 0 ? from : to);
+                double before = (p[k] - p[k - 1]).Length, after = (p[k + 1] - p[k]).Length;
+                return ((p[k] - p[k - 1]) * (after / before) + (p[k + 1] - p[k]) * (before / after)) / (before + after);
+            }
+
             var fine = new Vec2[401];
             var along = new double[401];
             for (var i = 0; i <= 400; i++)
             {
-                double t = i / 400.0, t2 = t * t, t3 = t2 * t;
+                var leg = Math.Min(i * legs / 400, legs - 1);
+                Vec2 a = p[leg], b = p[leg + 1];
+                var reach = (b - a).Length;
+                Vec2 ta = Direction(leg) * reach, tb = Direction(leg + 1) * reach;
+                double t = i * legs / 400.0 - leg, t2 = t * t, t3 = t2 * t;
                 fine[i] = a * (2 * t3 - 3 * t2 + 1) + ta * (t3 - 2 * t2 + t) + b * (3 * t2 - 2 * t3) + tb * (t3 - t2);
                 if (i > 0) along[i] = along[i - 1] + (fine[i] - fine[i - 1]).Length;
             }
@@ -520,6 +531,10 @@ public sealed class Track
             _pitShortcuts.Add(new PitShortcut(from, to, points));
         }
     }
+
+    /// <summary>Direction of the pit road beside the track, which moves sideways in the entry and the exit.</summary>
+    private Vec2 LaneDirection(double s) =>
+        (PointAt(s + 1, PitRoadLateral(s + 1, PitOffset)) - PointAt(s - 1, PitRoadLateral(Math.Max(s - 1, PitEntryS), PitOffset))).Normalized();
 
     /// <summary>Position on the pit road: like <see cref="PointAt"/>, but on its own path where it has one.</summary>
     public Vec2 PitPointAt(double s, double lateral)

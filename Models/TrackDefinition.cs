@@ -76,9 +76,10 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
 
     /// <summary>
     /// Stretches (metres from the start line, negative = before it) where the pit road does not follow the track but runs in a smooth
-    /// curve of its own from one end to the other: straight on past a chicane, or across the inside of a corner.
+    /// curve of its own from one end to the other: straight on past a chicane, or across the inside of a corner. It goes through the points
+    /// of Via (track coordinates), when there are any.
     /// </summary>
-    public (double From, double To)[] PitShortcuts { get; init; } = [];
+    public (double From, double To, (double X, double Y)[] Via)[] PitShortcuts { get; init; } = [];
 
     /// <summary>
     /// Typical fuel burn here relative to the nominal rate (<see cref="Physics.FullTankRange"/>), measured with Hard computer
@@ -145,7 +146,9 @@ public static class TrackLibrary
                 (28, -230), (14, -171), (0, -113), (-5, -85), (-7, -63), (-6, -40)),
             Width = 17,
             GrassColor = Color.FromRgb(66, 130, 58), SceneryColor = Color.FromRgb(40, 92, 44),
-            Scenery = SceneryKind.Trees, FuelBurn = 0.71, RaceSpeed = 44, PitSide = -1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.71, RaceSpeed = 44, PitSide = -1,
+            // The real way out: inside the S and the long left after it, joining on the back straight.
+            PitExitAfter = 680, PitShortcuts = [(190, 480, [(103, 339), (117, 355), (137, 353), (155, 342), (170, 327), (187, 314), (207, 316), (225, 327), (243, 338), (263, 346), (284, 348)])]
         },
         new()
         {
@@ -292,7 +295,9 @@ public static class TrackLibrary
                 (-7, 108), (21, 69), (28, 63), (30, 53), (26, 44), (15, 25)),
             Width = 17,
             GrassColor = Color.FromRgb(52, 116, 50), SceneryColor = Color.FromRgb(26, 72, 32),
-            Scenery = SceneryKind.Trees, FuelBurn = 0.73, RaceSpeed = 48, PitSide = 1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.73, RaceSpeed = 48, PitSide = 1,
+            // The real way out: round the inside of the first hairpin, joining on the way down.
+            PitExitAfter = 325, PitShortcuts = [(95, 282, [(-106, -212), (-113, -221), (-119, -230), (-125, -240), (-126, -251), (-117, -256), (-106, -253), (-96, -249), (-87, -244)])]
         },
         new()
         {
@@ -403,7 +408,7 @@ public static class TrackLibrary
             GrassColor = Color.FromRgb(70, 128, 62), SceneryColor = Color.FromRgb(38, 90, 44),
             Scenery = SceneryKind.Trees, FuelBurn = 0.72, RaceSpeed = 44, PitSide = -1,
             // As on the real circuit: straight on at the final chicane, past the inside of turn 1 and out after the turn 2 hairpin.
-            PitEntryBefore = 192, PitExitAfter = 510, PitShortcuts = [(-192, -105), (215, 412)],
+            PitEntryBefore = 192, PitExitAfter = 510, PitShortcuts = [(-192, -105, []), (215, 412, [])],
             // The outside of the hairpin: a wide asphalt area, the wall far behind it.
             RunOffs = [(-1, [(-1026, 0), (-1008, 5), (-990, 15), (-976, 20.5), (-968, 23.5), (-957, 25.5), (-952, 19), (-946, 11.5), (-940, 5.5), (-932, 2.8), (-920, 0)])],
             // The real barriers (OpenStreetMap, tools/tracks/walls.py); open at turns 1 and 2, the hairpin and in the run-offs.
