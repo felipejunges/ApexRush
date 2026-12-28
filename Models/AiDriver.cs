@@ -207,7 +207,9 @@ public sealed class AiDriver
             var queueing = !mayPass && !other.OffTrack && other.Speed > 12 && (!race.VscWavedBy(other) || race.VscWavedBy(car)); // a waved-by car is only passing through
             if (ds > 8 && (inLine || queueing))
                 speed = Math.Min(speed, Math.Sqrt(other.Speed * other.Speed + 1.4 * decel * Math.Max(0, ds - (mayPass ? 25 : followRoom))) + (mayPass ? 5 : 0));
-            if (ds > 8 || mayPass || inLine || other.Finished || other.Progress <= car.Progress) continue;
+            // Alongside: ahead in the race, or on the road when they are laps apart (and the safety car always).
+            var isAhead = other == race.SafetyCar.Car || (Math.Abs(other.Progress - car.Progress) > track.Length / 2 ? ds > 0 : other.Progress > car.Progress);
+            if (ds > 8 || mayPass || inLine || other.Finished || !isAhead) continue;
             speed = Math.Min(speed, other.Speed - 4); // alongside, and it is ahead: slot in behind it
         }
 
@@ -341,7 +343,7 @@ public sealed class AiDriver
         foreach (var other in cars)
             if (other != car && car.GrudgeAgainst(other) >= Physics.GrudgeRival && track.SignedDelta(other.TrackS, car.TrackS) is > 0 and < 40)
                 overtakeGap = 38;
-        var vscOn = race.VscActive;
+        var vscOn = race.Neutralised;
         var followRoom = vscOn ? Physics.VscFollowRoom : 9 - 4 * Aggression;
 
         // --- Traffic: find car directly ahead ---
@@ -556,7 +558,7 @@ public sealed class AiDriver
         car.Steer = MathUtil.Clamp(steer, -1, 1);
 
         // --- Speed planning ---
-        var vsc = race.VscLimited(car);
+        var vsc = race.SpeedLimited(car);
         var maxLat = car.MaxLateral(false) * Math.Min(0.985, CornerSkill * _form * (1 + _noise) * (1 + 0.02 * chase)) * (vsc || beingPassed ? Physics.VscCornerFactor : passingQueue ? Physics.VscPassCornerFactor : 1);
         // Overheating tyres: take the corners a little below the limit until they have cooled down.
         if (car.TyresHot) maxLat *= 1 - 0.1 * Math.Min(1, (car.TyreTemp - Physics.TyreIdealMax) / 10);

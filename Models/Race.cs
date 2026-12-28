@@ -43,10 +43,10 @@ public enum VscSensitivity
 {
     Normal,
 
-    /// <summary>Only for a car stopped for longer or a bigger pile-up.</summary>
+    /// <summary>Only when a sector stays yellow for longer.</summary>
     Less,
 
-    /// <summary>Never.</summary>
+    /// <summary>Never, and no safety car either: only yellow sectors.</summary>
     None
 }
 
@@ -211,6 +211,10 @@ public sealed class Race
                 c.Fuel = Math.Clamp(EstimateRemainingDistance(c) / FullTankRange * 1.06 + 0.02, 0.1, 1);
         }
 
+        SafetyCar = new SafetyCar(Track);
+        RoadCars = Cars.Append(SafetyCar.Car).ToList();
+        _sectorDanger = new double[Track.SectorCount];
+        _sectorClear = Enumerable.Repeat(double.PositiveInfinity, Track.SectorCount).ToArray();
         Standings = Cars.ToList();
         Ghost = new GhostRecorder(Track) { Source = IsOpenSession ? settings.Ghost : GhostSource.None };
         Radio = new TeamRadio(this);
@@ -466,13 +470,13 @@ public sealed class Race
         var v = Math.Max(car.Speed, 8);
         var myEnter = toEntry / v;
         var myExit = (dc + zone) / v;
-        foreach (var o in Cars)
+        foreach (var o in RoadCars)
         {
             if (o == car || o.InPitLane || o.GhostTimer > 0 || o.Finished && o.Speed < 1) continue;
             var since = t.SignedDelta(o.TrackS, other); // < 0: still to come, > 0: past the centre
             if (since > zone || since < -350) continue;
             // A driver who did not look only reacts to a car standing still in the junction.
-            if (careless && !(Math.Abs(since) <= zone && o.Speed < 5)) continue;
+            if (careless && o != SafetyCar.Car && !(Math.Abs(since) <= zone && o.Speed < 5)) continue;
             var vo = Math.Max(o.Speed, 0.5);
             var oEnter = Math.Max(0, (-since - zone) / vo);
             var oExit = (zone - since) / vo;
@@ -502,7 +506,7 @@ public sealed class Race
         var etaP = dp / Math.Max(p.Speed, 5);
         PlayerCrossingEta = etaP;
 
-        foreach (var o in Cars)
+        foreach (var o in RoadCars)
         {
             if (o == p || o.InPitLane || o.GhostTimer > 0) continue;
             var since = t.SignedDelta(o.TrackS, other); // < 0: still to arrive, 0..12: inside the junction
@@ -706,8 +710,8 @@ public sealed class Race
             car.Slipstream = MathUtil.MoveTowards(car.Slipstream, SlipstreamTarget(car), 2.5 * dt);
             if (car.InPitLane) DrivePitLane(car, dt);
             else if (car.Stranded && (car.TowRequested || car.EngineStopped)) HoldStill(car);
-            else if (car.Ai != null && car.Stranded) car.Ai.Recover(car, Track, Cars, dt, this);
-            else if (car.Ai != null) car.Ai.Drive(car, Track, Cars, dt, this);
+            else if (car.Ai != null && car.Stranded) car.Ai.Recover(car, Track, RoadCars, dt, this);
+            else if (car.Ai != null) car.Ai.Drive(car, Track, RoadCars, dt, this);
             car.Update(dt, Track, true);
 
             var prevS = car.TrackS;
@@ -736,6 +740,7 @@ public sealed class Race
         }
 
         UpdateStuckCarWarning();
+        UpdateYellowMessages();
 
         if (!IsOpenSession && Settings.Mode == RaceMode.Time && !_timeExpired && Time >= Settings.Minutes * 60)
         {
@@ -850,7 +855,7 @@ public sealed class Race
         foreach (var car in Cars)
         {
             car.BlueFlagFor = null;
-            if (car.InPitLane || State != RaceState.Running || VscActive) continue; // no blue flags under the VSC, until the green flag
+            if (car.InPitLane || State != RaceState.Running || Neutralised) continue; // no blue flags under the VSC or SC, until the green flag
             var slowLap = car.Finished || IsOpenSession && (!car.LapValid || car.PitRequested);
             var bestGap = double.MaxValue;
             foreach (var other in Cars)
@@ -892,8 +897,8 @@ public sealed class Race
             // Detection line before the zone: the time gap to the car ahead decides (from lap 1 on).
             var gap = TimeGapToCarAhead(car);
             car.DrsAllowed = IsOpenSession
-                ? !FlagOut && !car.InPitLane && !VscActive // practice / qualifying: DRS free to use in the zone
-                : !FlagOut && !car.InPitLane && !VscActive && gap <= DrsGapSeconds;
+                ? !FlagOut && !car.InPitLane && !Neutralised // practice / qualifying: DRS free to use in the zone
+                : !FlagOut && !car.InPitLane && !Neutralised && gap <= DrsGapSeconds;
             if (IsOpenSession) return;
             if (car.IsPlayer && car.DrsAllowed)
                 Message($"DRS ENABLED ({gap:0.0}s) - press SPACE in the DRS zone", Color.FromRgb(80, 220, 255), 2.5);
@@ -1077,7 +1082,7 @@ public sealed class Race
     /// pit lane without a stop requested and goes straight through. A requested stop does not count as the drive-through.
     /// </summary>
     public bool DriveThroughDue(Car car) =>
-        car.DriveThroughs > 0 && !IsOpenSession && State != RaceState.Countdown && !VscActive && !FlagOut && !car.Finished && !OnFinalLap(car);
+        car.DriveThroughs > 0 && !IsOpenSession && State != RaceState.Countdown && !Neutralised && !FlagOut && !car.Finished && !OnFinalLap(car);
 
     private void EnterPitLane(Car car)
     {
@@ -1097,7 +1102,7 @@ public sealed class Race
         }
 
         if (car.IsPlayer && car.DriveThroughs > 0)
-            Message(VscActive ? "Penalty NOT served: the drive-through only counts under the green flag" : "This is a pit stop: the drive-through penalty is still to serve",
+            Message(Neutralised ? "Penalty NOT served: the drive-through only counts under the green flag" : "This is a pit stop: the drive-through penalty is still to serve",
                 Color.FromRgb(255, 80, 80), 5);
         car.Pit = PitPhase.ToBox;
         car.LapValid = false; // an in-lap never counts
@@ -1279,7 +1284,7 @@ public sealed class Race
 
     /// <summary>Anything this step that makes the lap unrepresentative for fuel use.</summary>
     private bool FuelLapSpoiled(Car car) =>
-        VscActive || State != RaceState.Running || car.InPitLane || car.OffTrack || car.Spinning || car.Stranded ||
+        Neutralised || SpeedLimited(car) || State != RaceState.Running || car.InPitLane || car.OffTrack || car.Spinning || car.Stranded ||
         car.EngineStopped || car.LastCarContact == Time || car.LastWallContact == Time;
 
     /// <summary>
@@ -1334,9 +1339,9 @@ public sealed class Race
         return new FuelPlan(arrive, need, p.NextFuelAdd ?? AutoFuelAdd(arrive, need), p.NextFuelAdd == null);
     }
 
-    /// <summary>Just enough to finish plus a small margin (or to fill the tank), in steps of 5 L; nothing when there is enough (or no race distance to cover).</summary>
+    /// <summary>Just enough to finish plus a small margin, in steps of 5 L up to 100 L, whether it fits or not; nothing when there is enough (or no race distance to cover).</summary>
     private static double AutoFuelAdd(double fuel, double need) =>
-        double.IsNaN(need) || need <= fuel ? 0 : Math.Ceiling((Math.Min(1, need + 0.02) - fuel) / PitFuelStep - 1e-6) * PitFuelStep;
+        double.IsNaN(need) || need <= fuel ? 0 : Math.Min(1, Math.Ceiling((need + 0.02 - fuel) / PitFuelStep - 1e-6) * PitFuelStep);
 
     /// <summary>More / less fuel at the player's next stop, in steps of 5 L (<see cref="PitFuelStep"/>) up to a full tank, whatever is still in it; also while the crew is fuelling (then up to what fits).</summary>
     public void ChangeNextFuel(int direction)
@@ -1531,34 +1536,100 @@ public sealed class Race
     // ------------------------------------------------------------------ barriers, virtual safety car
 
     /// <summary>The virtual safety car is out (also while it is ending): speed limit, no overtaking.</summary>
-    public bool VscActive => _vsc != VscPhase.None;
+    public bool VscActive => _phase is Phase.VscDanger or Phase.VscClear or Phase.VscEnding;
 
     /// <summary>"VSC ending": the green flag comes in a few seconds.</summary>
-    public bool VscEnding => _vsc == VscPhase.Ending;
+    public bool VscEnding => _phase == Phase.VscEnding;
 
-    /// <summary>The danger is gone: only the leader is held to the limit, the others close up behind it in the marked order (also while "VSC ending").</summary>
-    public bool VscOrdering => (_vsc is VscPhase.Ordering or VscPhase.Ending) && !IsOpenSession;
+    /// <summary>The safety car (SC) is needed: a car has lost a wheel. There is no VSC meanwhile.</summary>
+    public bool ScActive => _phase >= Phase.ScLeader;
 
-    /// <summary>The car that leads the field under the VSC (first in the marked order), or null.</summary>
-    public Car? VscLeader => VscActive ? _vscOrder.FirstOrDefault() : null;
+    /// <summary>The safety car waits for the leader: everyone else may go past it.</summary>
+    public bool ScWaitsForLeader => _phase == Phase.ScLeader;
+
+    /// <summary>"Safety car in this lap": green flag when the leader passes the line after it.</summary>
+    public bool ScComingIn => _phase == Phase.ScIn;
+
+    /// <summary>VSC or safety car: no racing until the green flag.</summary>
+    public bool Neutralised => _phase != Phase.None;
+
+    /// <summary>The safety car itself, always there (mostly parked).</summary>
+    public SafetyCar SafetyCar { get; }
+
+    /// <summary>All cars on the road that a driver has to watch: the field and the safety car.</summary>
+    public IReadOnlyList<Car> RoadCars { get; }
+
+    private bool _playerInYellow;
+
+    /// <summary>Tells the player when the car comes into a yellow sector and when it is out again.</summary>
+    private void UpdateYellowMessages()
+    {
+        var inside = InYellowSector(Player) && !Player.Finished;
+        if (inside == _playerInYellow) return;
+        _playerInYellow = inside;
+        if (inside) Message($"YELLOW SECTOR - limited to {Physics.VscSpeed * 3.6:0} km/h", Color.FromRgb(255, 225, 40), 2.5);
+        else if (!SpeedLimited(Player) && !Player.InPitLane && !Player.Finished) Message(ScActive ? "Out of the yellow sector - no limit, no overtaking" : "Out of the yellow sector - no limit", Color.FromRgb(80, 255, 80), 2);
+    }
+
+    /// <summary>The yellow sector this car is in, or else the next one when that is yellow; null when both are clear.</summary>
+    public int? YellowAhead(Car car)
+    {
+        if (car.InPitLane) return null;
+        var here = Track.SectorAt(car.TrackS);
+        var next = (here + 1) % Track.SectorCount;
+        return IsYellow(here) ? here : IsYellow(next) ? next : null;
+    }
+
+    // Yellow sectors: how long there has been danger in each one, and for how long it has been gone.
+    private readonly double[] _sectorDanger;
+    private readonly double[] _sectorClear;
+
+    /// <summary>Danger in this sector (0-based): everyone in it is held to <see cref="Physics.VscSpeed"/>.</summary>
+    public bool IsYellow(int sector) => _sectorClear[sector] < Physics.YellowClearTime;
+
+    public bool AnyYellow => _sectorClear.Any(t => t < Physics.YellowClearTime);
+    public bool InYellowSector(Car car) => !car.InPitLane && IsYellow(Track.SectorAt(car.TrackS));
+
+    /// <summary>The marked order counts and places gained must be given back: under the VSC once the danger is gone, and all the time behind the safety car.</summary>
+    public bool VscOrdering => (_phase is Phase.VscClear or Phase.VscEnding || ScActive) && !IsOpenSession;
+
+    /// <summary>The car that leads the field under the VSC or SC (first in the marked order), or null.</summary>
+    public Car? VscLeader => Neutralised ? _vscOrder.FirstOrDefault() : null;
 
     /// <summary>The car that <paramref name="car"/> must be behind when the green flag comes: the one ahead of it in the marked order. Null for the leader, a car being waved by, or one that is out of the order (pits, stopped).</summary>
     public Car? VscCarToFollow(Car car) => VscOrdering && !VscWavedBy(car) && _vscOrder.IndexOf(car) is > 0 and var i ? _vscOrder[i - 1] : null;
 
-    /// <summary>Held to <see cref="Physics.VscSpeed"/>: everyone on track while there is danger, then only the leader (and any car that got ahead of it).</summary>
-    public bool VscLimited(Car car) => VscActive && !car.InPitLane && (!VscOrdering || VscLeader is not { } leader || car.Progress >= leader.Progress && !car.Finished);
+    /// <summary>The car in front of this one on the road that it must stay behind (VSC or SC), or null.</summary>
+    public Car? MustStayBehind(Car car) =>
+        Neutralised && NearestAhead(car, 150, o => Track.SignedDelta(o.TrackS, car.TrackS) > 2, out _) is { } ahead && !VscMayPass(car, ahead) ? ahead : null;
 
-    /// <summary>Danger: a car is stopped or spun round. Ordering: track clear, the field closes up behind the leader. Ending: green flag in a few seconds.</summary>
-    private enum VscPhase { None, Danger, Ordering, Ending }
+    /// <summary>
+    /// Held to <see cref="Physics.VscSpeed"/>: everyone under the VSC, everyone in a yellow sector (always, also behind the safety
+    /// car), and the leader behind the safety car until the green flag.
+    /// </summary>
+    public bool SpeedLimited(Car car) => !car.InPitLane && State != RaceState.Countdown && (VscActive || InYellowSector(car) || HeldBySafetyCar(car));
 
-    private VscPhase _vsc;
+    private bool HeldBySafetyCar(Car car) =>
+        ScActive && !ScWaitsForLeader && !FlagOut && car == VscLeader &&
+        (!SafetyCar.OnTrack || Track.SignedDelta(SafetyCar.Car.TrackS, car.TrackS) < Physics.ScWaitGap);
+
+    /// <summary>
+    /// VSC. Danger: a sector is yellow. Clear: the danger is gone, places gained are given back. Ending: green flag in a few seconds.
+    /// SC. Leader: it waits for the leader, the others go past. Gather: the field closes up. WaveBy: lapped cars go past the
+    /// leader. Extra: time for them to come round. In: it goes to the pits, green flag when the leader passes the line.
+    /// </summary>
+    private enum Phase { None, VscDanger, VscClear, VscEnding, ScLeader, ScGather, ScWaveBy, ScExtra, ScIn }
+
+    private Phase _phase;
+    private double _phaseSince;
     private double _vscEndAt;
+    private bool _scTurnsIn; // far enough from the pit entry when it was called in
+
+    /// <summary>Times the safety car was deployed in this race.</summary>
+    public int ScCount { get; private set; }
 
     /// <summary>Times the VSC was deployed in this session.</summary>
     public int VscCount { get; private set; }
-
-    /// <summary>Race time the VSC was last deployed (or re-triggered by a new incident).</summary>
-    private double _vscSince;
 
     /// <summary>
     /// Running order marked when the VSC came out, leader first. Cars that pit, stop or finish drop out; a car that
@@ -1581,7 +1652,7 @@ public sealed class Race
     /// <summary>Race time a car was last stopped or spun round on track.</summary>
     private double _vscDangerAt;
 
-    /// <summary>Race time the field started to be put in order.</summary>
+    /// <summary>Race time the danger under the VSC was gone.</summary>
     private double _vscOrderSince;
 
     /// <summary>
@@ -1590,183 +1661,273 @@ public sealed class Race
     /// </summary>
     private readonly Dictionary<Car, int> _vscWaveBy = new();
 
-    /// <summary>When the last waved-by car passed the leader; the VSC waits <see cref="Physics.VscWaveByExtraTime"/> s more after that.</summary>
-    private double _vscWavedAt = double.NegativeInfinity;
-
-    /// <summary>Cars that have been in the pit lane during this VSC: once back on track, the VSC does not wait for them to close up.</summary>
-    private readonly HashSet<Car> _vscPitted = new();
-
     /// <summary>Lapped car that may overtake the queue and the leader now, to get a lap back.</summary>
     public bool VscWavedBy(Car car) => VscOrdering && !FlagOut && _vscWaveBy.TryGetValue(car, out var laps) && laps > 0;
 
     /// <summary><paramref name="car"/> is waved by and <paramref name="other"/> is a lap (or more) ahead of it in the race: passing it gains no place.</summary>
-    public bool VscWavingPast(Car car, Car other) => VscWavedBy(car) && other.Progress - car.Progress > Track.Length / 2;
+    public bool VscWavingPast(Car car, Car other) => VscWavedBy(car) && (other == SafetyCar.Car || other.Progress - car.Progress > Track.Length / 2);
 
     /// <summary>Waved-by cars on track that have not passed the leader yet: the VSC waits for them.</summary>
     private bool VscWaveByPending => _vscOrder.Any(VscWavedBy);
 
     private double _lastGiveBackMessage = double.NegativeInfinity;
 
-    /// <summary>The car <paramref name="car"/> must let past to give back a place it gained under the VSC, or null. Nobody changes place while there is danger.</summary>
-    public Car? VscGiveBackTo(Car car) => VscOrdering ? _vscGiveBack.GetValueOrDefault(car) : null;
+    /// <summary>The car <paramref name="car"/> must let past to give back a place it gained under the VSC, or null. Nobody gives a place back while there is danger under the VSC, or in a yellow sector. It is the safety car itself for a leader that went past it.</summary>
+    public Car? VscGiveBackTo(Car car) => VscOrdering && !InYellowSector(car) ? _vscGiveBack.GetValueOrDefault(car) : null;
 
     /// <summary>
     /// Under the VSC, <paramref name="car"/> may pass <paramref name="other"/> only when it is a hazard (stopped, spun:
     /// <see cref="Car.Hazard"/>) or limps on three wheels or, once
-    /// the danger is gone, to take back a place it lost, to get past a lapped or finished car in the queue, or when it is
+    /// the danger is gone, to take back a place it lost, to get past a finished car, or when it is
     /// waved by and <paramref name="other"/> is a lap (or more) ahead of it. A waved-by car is not passed back, unless it crawls.
     /// </summary>
     public bool VscMayPass(Car car, Car other)
     {
+        if (other == SafetyCar.Car) return MayPassSafetyCar(car);
         if (other.Hazard || other.HasLostWheel) return true;
         if (!VscOrdering) return false;
         if (other.Finished || VscGiveBackTo(other) == car) return true;
         if (_vscGiveBack.ContainsKey(car)) return false;
-        if (VscWavingPast(car, other)) return true;
-        return IsLapped(other, car) && (!VscWavedBy(other) || VscWavedBy(car) || other.Speed < 12);
+        return VscWavingPast(car, other); // nobody else, not even past a lapped car
     }
 
-    /// <summary><paramref name="car"/> is ahead of <paramref name="by"/> on the road but behind it in the race.</summary>
-    private bool IsLapped(Car car, Car by) => car.Progress < by.Progress - 10 && Track.SignedDelta(car.TrackS, by.TrackS) > 0;
+    /// <summary>
+    /// Everyone but the leader while the safety car waits for the leader; then only waved-by cars, and any car that is still between
+    /// the safety car and the leader (it drives round to the back of the queue).
+    /// </summary>
+    private bool MayPassSafetyCar(Car car)
+    {
+        if (car.Finished || FlagOut || VscLeader is not { } leader) return true;
+        if (car == leader) return false;
+        return ScWaitsForLeader || VscWavedBy(car) || Track.SignedDelta(car.TrackS, leader.TrackS) is > 0 and < 200;
+    }
 
     private static bool InVscOrder(Car c) => !c.Finished && !c.InPitLane && !c.Hazard && !c.Stranded && !c.HasLostWheel;
 
-    /// <summary>Cars spun round (facing more than 90° off the track direction) in the last step (the trigger fires when the count reaches <see cref="Physics.VscSpinningCars"/>).</summary>
-    private int _spinningCars;
+    private void SetPhase(Phase phase)
+    {
+        _phase = phase;
+        _phaseSince = Time;
+    }
+
+    private double InPhase => Time - _phaseSince;
 
     /// <summary>
-    /// Virtual safety car. It comes out when a car (still racing, on track) has been stopped for more than
-    /// <see cref="Physics.VscStopTime"/> s, or when <see cref="Physics.VscSpinningCars"/> or more cars have spun round on
-    /// track at the same time (turned more than 90° away from the direction of the track). <see cref="RaceSettings.Vsc"/>
-    /// raises both limits, or switches it off. A car limping round on three wheels (<see cref="Car.HasLostWheel"/>) brings it out at once.
-    /// <para>Danger: while any car on track is stopped, spun round or missing a wheel, every car is held to <see cref="Physics.VscSpeed"/>
-    /// (slowing down to it gradually), runs single file (<see cref="AiDriver"/>) and keeps its place.</para>
-    /// <para>Ordering: once the track is clear only the leader is held to the limit. The others close up behind it, in the
-    /// order marked when the VSC came out (<see cref="UpdateVscOrder"/>), for at most <see cref="Physics.VscOrderMaxTime"/> s.
-    /// Lapped cars are waved by meanwhile: they may pass the leader to get a lap back (<see cref="WaveLappedCarsBy"/>).
-    /// Then "VSC ending" and the green flag, never less than <see cref="Physics.VscMinTime"/> s after the last incident.
-    /// Practice and qualifying have no order: everyone keeps to the limit until the green flag.</para>
+    /// Danger on the track: a hazard (<see cref="Car.Hazard"/>: stopped, spinning, stuck, out of fuel) or a car on three wheels turns its
+    /// sector yellow. Everyone in a yellow sector is held to <see cref="Physics.VscSpeed"/>, in every session, whatever the menu says.
     /// </summary>
-    private void UpdateVsc(double dt)
+    private void UpdateSectors(double dt)
     {
-        // Without a VSC the stop timers still run: stuck cars need them (gridlock).
-        var enabled = Settings.Vsc != VscSensitivity.None;
-        var less = Settings.Vsc == VscSensitivity.Less;
-        var stopTime = less ? Physics.VscLessStopTime : Physics.VscStopTime;
-        var spinningCars = less ? Physics.VscLessSpinningCars : Physics.VscSpinningCars;
-
-        // Danger: a car stopped on the track. A long stop (or several cars spinning at once) is a new incident.
-        var danger = false;
-        Car? stoppedCar = null, threeWheeled = null;
-        foreach (var c in Cars)
-        {
-            var stopped = !c.Finished && !c.InPitLane && (c.Stranded || c.Velocity.Length < Physics.VscStopSpeed); // sliding backwards is not stopped
-            var before = c.StoppedTimer;
-            c.StoppedTimer = stopped ? c.StoppedTimer + dt : 0;
-            danger |= stopped;
-            if (c.HasLostWheel && !c.Finished && !c.InPitLane) threeWheeled ??= c; // limping: dangerous until it is in the pit lane
-            if (enabled && before <= stopTime && c.StoppedTimer > stopTime) stoppedCar = c;
-        }
-        // A real spin: the car ends up turned more than 90° away from the direction of the track (a brief yaw kick
-        // from a bump does not count; both cars in an ordinary hit "spin" for a moment).
-        var spinning = 0;
         foreach (var c in Cars)
         {
             var racing = !c.Finished && !c.InPitLane;
+            // Sliding backwards is not stopped. The timer always runs: stuck cars need it (gridlock).
+            var stopped = racing && (c.Stranded || c.Velocity.Length < Physics.VscStopSpeed);
+            c.StoppedTimer = stopped ? c.StoppedTimer + dt : 0;
+        }
+
+        for (var i = 0; i < _sectorClear.Length; i++) _sectorClear[i] += dt;
+        var starting = !IsOpenSession && Time - GreenAt < Physics.YellowStartGrace;
+        var danger = 0L; // one bit per sector
+        foreach (var c in Cars)
+        {
+            var racing = !c.Finished && !c.InPitLane;
+            // A real spin: turned more than 90° away from the direction of the track (a brief yaw kick from a bump does not count).
             var spunRound = racing && Vec2.Dot(c.Forward, Track.Tangents[c.TrackIndex]) < 0;
-            if (spunRound) spinning++;
             c.Hazard = racing && (c.Stranded || c.StoppedTimer > Physics.HazardStopTime && (c.StoppedTimer > Physics.HazardWaitTime || !IsWaiting(c)) || spunRound || c.LostControl || c.EngineStopped ||
                                   c.Hazard && c.Velocity.Length < Physics.HazardClearSpeed);
+            if (racing && !starting && (c.Hazard || c.HasLostWheel)) danger |= 1L << Track.SectorAt(c.TrackS);
         }
-        var pileUp = enabled && spinning >= spinningCars && _spinningCars < spinningCars;
-        _spinningCars = spinning;
 
-        if (stoppedCar != null || pileUp || enabled && threeWheeled != null && _vsc == VscPhase.None)
+        for (var i = 0; i < _sectorClear.Length; i++)
         {
-            if (_vsc == VscPhase.None)
+            if ((danger >> i & 1) != 0)
             {
-                VscCount++;
-                ClearVscOrder(); // UpdateVscOrder marks the running order; cars stopped on track are left out
-                _vscWaveBy.Clear();
-                _vscPitted.Clear();
-                _vscWavedAt = double.NegativeInfinity;
-                var why = pileUp ? "cars spinning"
-                    : stoppedCar != null ? stoppedCar.IsPlayer ? "you are stopped on track" : $"{stoppedCar.Name} stopped on track"
-                    : threeWheeled!.IsPlayer ? "you have lost a wheel" : $"{threeWheeled.Name} has lost a wheel";
-                Message($"VIRTUAL SAFETY CAR ({why}) - limit {Physics.VscSpeed * 3.6:0} km/h, no overtaking except stopped or three-wheeled cars", Color.FromRgb(255, 210, 40), 4);
+                _sectorDanger[i] += dt;
+                _sectorClear[i] = 0;
             }
-            _vscSince = Time;
-            if (_vsc == VscPhase.None) _vsc = VscPhase.Danger;
+            else if (!IsYellow(i)) _sectorDanger[i] = 0;
         }
+    }
 
-        danger |= spinning > 0 || threeWheeled != null;
+    /// <summary>
+    /// Yellow sectors, virtual safety car and safety car.
+    /// <para>VSC: comes out when a sector has been yellow for <see cref="Physics.VscYellowTime"/> s (<see cref="RaceSettings.Vsc"/> raises that, or
+    /// switches it off). Everyone is held to <see cref="Physics.VscSpeed"/> until the green flag, so nobody closes up on the leader, and
+    /// keeps its place. "VSC ending" follows <see cref="Physics.VscGreenDelay"/> s after the danger has gone, once places gained have been given back.</para>
+    /// <para>SC (races only): comes out when a car has lost a wheel, and replaces the VSC. See <see cref="UpdateSafetyCar"/>.</para>
+    /// </summary>
+    private void UpdateVsc(double dt)
+    {
+        UpdateSectors(dt);
+        var enabled = Settings.Vsc != VscSensitivity.None;
+        var danger = AnyYellow;
         if (danger) _vscDangerAt = Time;
-        if (danger && (_vsc is VscPhase.Ordering or VscPhase.Ending))
+
+        var threeWheeled = Cars.FirstOrDefault(c => c.HasLostWheel && !c.Finished && !c.InPitLane);
+        if (enabled && threeWheeled != null && !IsOpenSession && !FlagOut && (!ScActive || ScComingIn && !SafetyCar.OnTrack))
         {
-            _vsc = VscPhase.Danger;
-            Message($"VSC: danger on track again - limit {Physics.VscSpeed * 3.6:0} km/h for everyone", Color.FromRgb(255, 210, 40), 3);
+            if (!Neutralised) MarkOrder();
+            ScCount++;
+            _vscWaveBy.Clear();
+            SetPhase(Phase.ScLeader);
+            Message($"SAFETY CAR ({(threeWheeled.IsPlayer ? "you" : threeWheeled.Name)} lost a wheel) - no overtaking", Color.FromRgb(255, 210, 40), 5);
+        }
+        else if (enabled && !Neutralised && _sectorDanger.Max() >= (Settings.Vsc == VscSensitivity.Less ? Physics.VscLessYellowTime : Physics.VscYellowTime))
+        {
+            MarkOrder();
+            VscCount++;
+            SetPhase(Phase.VscDanger);
+            Message($"VIRTUAL SAFETY CAR (danger in sector {Array.IndexOf(_sectorDanger, _sectorDanger.Max()) + 1}) - no overtaking", Color.FromRgb(255, 210, 40), 4);
+        }
+        else if (danger && (_phase is Phase.VscClear or Phase.VscEnding))
+        {
+            SetPhase(Phase.VscDanger);
+            Message("VSC: danger on track again", Color.FromRgb(255, 210, 40), 3);
         }
 
+        UpdateScPasses();
         UpdateVscOrder();
         UpdateGiveBackPenalties(dt);
         UpdateWaveBy();
-        var orderTimeUp = Time - _vscOrderSince >= (VscWaveByPending ? Physics.VscWaveByMaxTime : Physics.VscOrderMaxTime);
-        if (VscOrdering && orderTimeUp && _vscGiveBack.Count > 0)
-        {
-            Message("VSC: places not given back - order accepted as it is", Color.FromRgb(255, 160, 60), 3);
-            ClearVscOrder();
-            UpdateVscOrder(); // mark the order as it is now
-        }
 
-        // All waved-by cars are past the leader: a little more time for them, whatever the other limits say.
-        var waveByExtra = !VscWaveByPending && Time - _vscWavedAt < Physics.VscWaveByExtraTime;
-
-        switch (_vsc)
+        switch (_phase)
         {
-            case VscPhase.Danger when Time - _vscDangerAt >= Physics.VscClearTime:
-                _vsc = VscPhase.Ordering;
+            case Phase.VscDanger when Time - _vscDangerAt >= Physics.VscClearTime:
+                SetPhase(Phase.VscClear);
                 _vscOrderSince = Time;
-                var wavedBy = WaveLappedCarsBy();
-                if (VscWavedBy(Player))
-                    Message("TRACK CLEAR - you are waved by: pass the queue and the leader to get a lap back", Color.FromRgb(80, 255, 80), 5);
-                else if (!IsOpenSession)
-                    Message(VscLeader == Player
-                        ? $"TRACK CLEAR - you lead: hold {Physics.VscSpeed * 3.6:0} km/h while the field closes up"
-                        : VscCarToFollow(Player) is { } follow
-                            ? $"TRACK CLEAR - your place is behind {follow.Name}, close up"
-                            : "TRACK CLEAR - close up behind the leader, no overtaking", Color.FromRgb(255, 210, 40), 4);
-                if (wavedBy.Count > 0 && !wavedBy.Contains(Player))
-                    Message(wavedBy.Count == 1 ? $"{wavedBy[0].Name} is waved by: let it pass" : $"{wavedBy.Count} lapped cars are waved by: let them pass", Color.FromRgb(255, 210, 40), 4);
                 break;
-            // Early enough that the green flag comes no sooner than VscMinTime after the incident, and only once the field is in order.
-            case VscPhase.Ordering when Time - _vscSince >= Physics.VscMinTime - Physics.VscEndingTime && !waveByExtra &&
-                                        (IsOpenSession || orderTimeUp || _vscGiveBack.Count == 0 && !VscWaveByPending && VscClosedUp()):
-                _vsc = VscPhase.Ending;
+            case Phase.VscClear when Time - _vscDangerAt >= Physics.VscGreenDelay:
+                if (!IsOpenSession && _vscGiveBack.Count > 0)
+                {
+                    if (Time - _vscOrderSince < Physics.VscOrderMaxTime) break;
+                    AcceptOrder();
+                }
+                SetPhase(Phase.VscEnding);
                 _vscEndAt = Time + Physics.VscEndingTime;
                 Message("VSC ENDING - get ready", Color.FromRgb(255, 210, 40), 3);
                 break;
-            case VscPhase.Ending when !IsOpenSession && _vscGiveBack.Count > 0:
-                _vsc = VscPhase.Ordering;
+            case Phase.VscEnding when !IsOpenSession && _vscGiveBack.Count > 0:
+                SetPhase(Phase.VscClear);
                 break;
-            case VscPhase.Ending when Time >= _vscEndAt:
-                _vsc = VscPhase.None;
-                ClearVscOrder();
-                Message("GREEN FLAG - racing resumes", Color.FromRgb(80, 255, 80), 2.5);
+            case Phase.VscEnding when Time >= _vscEndAt:
+                GreenFlag();
                 break;
         }
 
+        UpdateSafetyCar(dt, danger || threeWheeled != null);
+
         foreach (var c in Cars)
         {
-            c.KersBlocked = VscLimited(c);
-            c.SpeedCap = VscLimited(c)
+            var limited = SpeedLimited(c);
+            c.KersBlocked = limited;
+            c.SpeedCap = limited
                 ? Math.Max(Physics.VscSpeed, Math.Min(c.SpeedCap, c.Speed + 1) - Physics.VscSlowRate * dt)
                 : double.PositiveInfinity;
         }
     }
 
     /// <summary>
-    /// The danger is gone: every car a lap or more behind the leader is waved by, once per VSC. It may overtake the queue
-    /// and the leader (<see cref="VscMayPass"/>), which puts it a lap less behind, and then drives round to the back of
+    /// The phases of the safety car: it waits in the pits until the leader is about to come past and goes out in front of it (others in between go past it), the field closes up, lapped cars are waved by
+    /// (<see cref="WaveLappedCarsBy"/>), <see cref="Physics.VscWaveByExtraTime"/> s more for them, and it goes to the pits. The green flag comes when the
+    /// leader passes the line after that. As long as there is danger it stays out, and yellow sectors keep their speed limit.
+    /// </summary>
+    private void UpdateSafetyCar(double dt, bool danger)
+    {
+        var leader = VscLeader;
+        if (ScActive && FlagOut && !ScComingIn) SetPhase(Phase.ScIn); // the race ends behind it
+        if (ScComingIn && !FlagOut && danger && SafetyCar.OnTrack)
+        {
+            SetPhase(Phase.ScGather);
+            Message("SAFETY CAR STAYS OUT - danger on track", Color.FromRgb(255, 210, 40), 4);
+        }
+
+        var gap = leader == null || !SafetyCar.OnTrack ? double.NaN : Track.SignedDelta(SafetyCar.Car.TrackS, leader.TrackS); // how far the leader is behind it
+        if (ScWaitsForLeader && SafetyCar.Parked && TimeToLeave(leader))
+        {
+            SafetyCar.Deploy();
+            Message(leader == Player ? "SAFETY CAR COMES OUT in front of you - slow down and stay behind it" : "Safety car leaves the pits in front of the leader", Color.FromRgb(255, 210, 40), 4);
+        }
+
+        switch (_phase)
+        {
+            case Phase.ScLeader when gap is > 0 and < Physics.ScReachGap:
+                SetPhase(Phase.ScGather);
+                Message(leader == Player ? "You are behind the safety car: stay there while the field closes up" : $"{leader!.Name} leads behind the safety car: close up in order", Color.FromRgb(255, 210, 40), 4);
+                break;
+            case Phase.ScGather when !danger && (InPhase >= Physics.ScGatherMaxTime || _vscGiveBack.Count == 0 && FieldTogether()):
+                var wavedBy = WaveLappedCarsBy();
+                if (wavedBy.Count == 0)
+                {
+                    CallSafetyCarIn();
+                    break;
+                }
+                SetPhase(Phase.ScWaveBy);
+                Message(wavedBy.Contains(Player) ? "YOU ARE WAVED BY: pass the queue, the leader and the safety car to get a lap back"
+                    : wavedBy.Count == 1 ? $"{wavedBy[0].Name} is waved by: let it pass" : $"{wavedBy.Count} lapped cars are waved by: let them pass", Color.FromRgb(255, 210, 40), 5);
+                break;
+            case Phase.ScWaveBy when !VscWaveByPending || InPhase >= Physics.VscWaveByMaxTime:
+                foreach (var c in _vscWaveBy.Keys.ToList()) _vscWaveBy[c] = 0; // too late for the rest
+                SetPhase(Phase.ScExtra);
+                break;
+            case Phase.ScExtra when !danger && InPhase >= Physics.VscWaveByExtraTime:
+                CallSafetyCarIn();
+                break;
+            case Phase.ScIn when FlagOut:
+                if (Cars.All(c => c.Finished)) EndNeutralisation(); // no passing up to the flag
+                break;
+            case Phase.ScIn when !SafetyCar.OnTrack:
+                // In the pit lane: the leader brings the field to the line.
+                if (leader == null || Track.SignedS(leader.TrackS) is >= 0 and var past && past < Track.Length / 4) GreenFlag();
+                break;
+        }
+
+        if (ScComingIn && !_scTurnsIn) _scTurnsIn = Track.DistanceToPitEntry(SafetyCar.Car.TrackS) > Physics.ScInNotice;
+        var speed = !ScWaitsForLeader && !FlagOut && gap is > Physics.ScWaitGap ? Physics.VscSpeed * 0.6 : double.PositiveInfinity;
+        speed = Math.Min(speed, CrossingSpeedLimit(SafetyCar.Car, 4));
+        var wasOnTrack = SafetyCar.OnTrack;
+        SafetyCar.Update(dt, Cars, ScWaitsForLeader, !ScActive || ScComingIn && _scTurnsIn, speed, Physics.WetGripFactor(Weather.Wetness));
+        if (wasOnTrack && !SafetyCar.OnTrack && ScActive && !FlagOut)
+            Message(leader == Player ? "SAFETY CAR IS IN - you lead: green flag at the line" : "SAFETY CAR IS IN - no overtaking before the green flag", Color.FromRgb(255, 210, 40), 4);
+    }
+
+    private void CallSafetyCarIn()
+    {
+        SetPhase(Phase.ScIn);
+        _scTurnsIn = false;
+        Message("SAFETY CAR IN THIS LAP - get ready", Color.FromRgb(255, 210, 40), 4);
+    }
+
+    /// <summary>The running order is marked when the VSC or SC comes out; cars stopped on track are left out.</summary>
+    private void MarkOrder()
+    {
+        ClearVscOrder();
+        _vscWaveBy.Clear();
+    }
+
+    private void AcceptOrder()
+    {
+        Message("Places not given back - order accepted as it is", Color.FromRgb(255, 160, 60), 3);
+        ClearVscOrder();
+        UpdateVscOrder();
+    }
+
+    private void EndNeutralisation()
+    {
+        SetPhase(Phase.None);
+        ClearVscOrder();
+        Array.Clear(_sectorDanger);
+    }
+
+    private void GreenFlag()
+    {
+        EndNeutralisation();
+        Message("GREEN FLAG - racing resumes", Color.FromRgb(80, 255, 80), 2.5);
+    }
+
+    /// <summary>
+    /// Every car a lap or more behind the leader is waved by, once per safety car. It may overtake the queue, the leader and the safety car
+    /// (<see cref="VscMayPass"/>), which puts it a lap less behind, and then drives round to the back of
     /// the queue. A car in the pits may do so when it comes out. Not after the chequered flag. Returns the cars waved by.
     /// </summary>
     private List<Car> WaveLappedCarsBy()
@@ -1785,22 +1946,33 @@ public sealed class Race
         {
             if (!VscWavedBy(c) || leader.Progress - c.Progress > _vscWaveBy[c] * Track.Length - 8) continue;
             _vscWaveBy[c] = 0;
-            _vscWavedAt = Time;
             if (c == Player) Message("YOU GOT YOUR LAP BACK - drive round and join the back of the queue", Color.FromRgb(80, 255, 80), 4);
         }
     }
 
-    /// <summary>Every car on the leader's lap is within <see cref="Physics.VscQueueGap"/> m of the car ahead of it in the marked order. Cars that pitted during this VSC are not waited for.</summary>
-    private bool VscClosedUp()
+    /// <summary>
+    /// The whole field runs in one line behind the leader: nobody further than <see cref="Physics.ScQueueGap"/> m behind the next car on
+    /// the road. Lapped cars and cars that have been in the pits count too; those in the pit lane now do not.
+    /// </summary>
+    private bool FieldTogether()
     {
-        for (var i = 1; i < _vscOrder.Count; i++)
+        if (VscLeader is not { } leader) return true;
+        var last = 0.0;
+        foreach (var behind in _vscOrder.Select(c => Track.WrapS(leader.TrackS - c.TrackS)).Order())
         {
-            if (_vscPitted.Contains(_vscOrder[i])) continue;
-            if (_vscWaveBy.ContainsKey(_vscOrder[i])) continue; // still driving round to the back: no waiting for it
-            if (_vscOrder[0].Progress - _vscOrder[i].Progress > Track.Length * 0.9) continue; // about a lap down: no waiting for it
-            if (_vscOrder[i - 1].Progress - _vscOrder[i].Progress > Physics.VscQueueGap) return false;
+            if (behind - last > Physics.ScQueueGap) return false;
+            last = behind;
         }
         return true;
+    }
+
+    /// <summary>The leader is about to come past the pits: the safety car goes now to come out just in front of it.</summary>
+    private bool TimeToLeave(Car? leader)
+    {
+        if (leader == null) return false;
+        var toExit = Track.WrapS(Track.PitReleaseS - leader.TrackS);
+        var seconds = toExit / Math.Max(leader.Speed, 30);
+        return seconds > Physics.ScTooLateTime && (seconds < Physics.ScLeaveTime || toExit < Track.PitReleaseS - Track.PitEntryS);
     }
 
     private void ClearVscOrder()
@@ -1808,11 +1980,54 @@ public sealed class Race
         _vscOrder.Clear();
         _vscGiveBack.Clear();
         _vscOwed.Clear();
+        _scPassed.Clear();
+        _scPairs.Clear();
+    }
+
+    /// <summary>Behind the safety car: car → the lapped car it went past without being allowed to, and has to let past again.</summary>
+    private readonly Dictionary<Car, Car> _scPassed = new();
+
+    /// <summary>Pairs of cars close together on the road (first one behind), and whether the first may pass.</summary>
+    private readonly Dictionary<(Car Behind, Car Ahead), bool> _scPairs = new();
+
+    /// <summary>
+    /// Nobody passes anybody behind the safety car. A place gained shows in the marked order; passing a car that is a lap
+    /// (or more) down does not, so those passes are watched on the road.
+    /// </summary>
+    private void UpdateScPasses()
+    {
+        if (!ScActive || FlagOut)
+        {
+            _scPassed.Clear();
+            _scPairs.Clear();
+            return;
+        }
+
+        foreach (var (car, passed) in _scPassed.ToList())
+            if (!InVscOrder(car) || !InVscOrder(passed) || VscWavedBy(passed) || Track.SignedDelta(passed.TrackS, car.TrackS) is > 0 or < -400)
+                _scPassed.Remove(car);
+
+        foreach (var a in Cars)
+        foreach (var b in Cars)
+        {
+            if (a == b || a.Progress - b.Progress < Track.Length / 2) continue; // only a car that is laps ahead of b
+            var pair = (a, b);
+            var ahead = Track.SignedDelta(b.TrackS, a.TrackS); // b is this far in front on the road
+            if (!InVscOrder(a) || !InVscOrder(b) || Math.Abs(ahead) > 40) _scPairs.Remove(pair);
+            else if (ahead > 3) _scPairs[pair] = VscMayPass(a, b);
+            else if (_scPairs.TryGetValue(pair, out var allowed))
+            {
+                if (VscMayPass(a, b)) _scPairs[pair] = allowed = true;
+                if (ahead > -5) continue;
+                _scPairs.Remove(pair);
+                if (!allowed && !VscWavedBy(b)) _scPassed[a] = b;
+            }
+        }
     }
 
     /// <summary>
     /// A car that has not given a place back within <see cref="Physics.VscGiveBackTime"/> s (counted per place, only once the track is
-    /// clear) gets a drive-through penalty and keeps the place. The time stands still while it has slowed down to let the other car
+    /// clear) gets a drive-through penalty and keeps the place. The time stands still in a yellow sector, and while it has slowed down to let the other car
     /// past and that one does not come.
     /// </summary>
     private void UpdateGiveBackPenalties(double dt)
@@ -1830,7 +2045,7 @@ public sealed class Race
             var time = _vscOwed.TryGetValue(car, out var owed) && (owed.To == to || _vscOrder.Contains(owed.To) && owed.To.Progress < car.Progress)
                 ? owed.Time
                 : 0; // the first place, or the next one after giving one back
-            var waiting = car.Speed <= Physics.VscGiveBackSpeed + 2 && to.Speed <= car.Speed + 1;
+            var waiting = InYellowSector(car) || car.Speed <= Physics.VscGiveBackSpeed + 2 && to.Speed <= car.Speed + 1;
             if (!waiting) time += dt;
             _vscOwed[car] = (to, time);
             if (time >= Physics.VscGiveBackTime) (late ??= new List<Car>()).Add(car);
@@ -1841,12 +2056,14 @@ public sealed class Race
         {
             var to = _vscOwed[car].To;
             _vscOwed.Remove(car);
-            _vscOrder.Remove(car); // put back in where it is now: it pays with the penalty instead
+            _scPassed.Remove(car);
+            if (to == SafetyCar.Car) SetPhase(Phase.ScLeader); // it is a lap ahead of the safety car now
+            else _vscOrder.Remove(car); // put back in where it is now: it pays with the penalty instead
             car.DriveThroughs++;
             PenaltyCount++;
             Message(car.IsPlayer
-                    ? $"DRIVE-THROUGH PENALTY - place not given back to {to.Name}. Serve it under the green flag"
-                    : $"{car.Name}: drive-through penalty (place not given back to {to.Name})",
+                    ? $"DRIVE-THROUGH PENALTY - {(to == SafetyCar.Car ? "overtook the safety car" : $"place not given back to {to.Name}")}. Serve it under the green flag"
+                    : $"{car.Name}: drive-through penalty ({(to == SafetyCar.Car ? "overtook the safety car" : $"place not given back to {to.Name}")})",
                 car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), car.IsPlayer ? 6 : 4);
         }
         UpdateVscOrder();
@@ -1859,9 +2076,7 @@ public sealed class Race
     private void UpdateVscOrder()
     {
         _vscGiveBack.Clear();
-        if (!VscActive) return;
-        foreach (var c in Cars)
-            if (c.InPitLane) _vscPitted.Add(c);
+        if (!Neutralised) return;
         _vscOrder.RemoveAll(c => !InVscOrder(c)); // pitted, stopped or finished since: out of the order
         foreach (var c in Cars)
         {
@@ -1883,18 +2098,26 @@ public sealed class Race
             if (to != null) _vscGiveBack[b] = to;
         }
 
+        // Went past a lapped car behind the safety car: no place gained in the race, but it goes back as well.
+        foreach (var (car, passed) in _scPassed)
+            if (!_vscGiveBack.ContainsKey(car) && _vscOrder.Contains(car)) _vscGiveBack[car] = passed;
+
+        // The leader went past the safety car.
+        if (ScActive && !ScWaitsForLeader && !FlagOut && SafetyCar.OnTrack && VscLeader is { } leader &&
+            Track.SignedDelta(leader.TrackS, SafetyCar.Car.TrackS) is > 4 and < 400) _vscGiveBack[leader] = SafetyCar.Car;
+
         if (Player.Ai != null || IsOpenSession || Time - _lastGiveBackMessage < (VscOrdering ? 3 : 8)) return;
         if (_vscGiveBack.TryGetValue(Player, out var owed))
         {
             _lastGiveBackMessage = Time;
             Message(VscOrdering
-                ? $"VSC: you gained a place - slow down and let {owed.Name} back past, {Math.Ceiling(VscGiveBackTimeLeft(Player)):0}s to a penalty"
+                ? $"{(ScActive ? "SC" : "VSC")}: {(owed == SafetyCar.Car ? "you are ahead of the safety car" : "no overtaking")} - slow down and let {owed.Name} back past, {Math.Ceiling(VscGiveBackTimeLeft(Player)):0}s to a penalty"
                 : $"VSC: no overtaking - you give the place back to {owed.Name} once the track is clear", Color.FromRgb(255, 160, 60), 3);
         }
         else if (VscOrdering && _vscGiveBack.FirstOrDefault(kv => kv.Value == Player).Key is { } giver)
         {
             _lastGiveBackMessage = Time;
-            Message($"VSC: {giver.Name} gives your place back - pass it", Color.FromRgb(255, 210, 40), 3);
+            Message($"{(ScActive ? "SC" : "VSC")}: {giver.Name} gives your place back - pass it", Color.FromRgb(255, 210, 40), 3);
         }
     }
 
@@ -2029,7 +2252,7 @@ public sealed class Race
     }
 
     /// <summary>
-    /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded (the VSC comes out once it has been stopped <see cref="Physics.VscStopTime"/> s).
+    /// A car crawling against a wall or another car for a while, or stopped out of fuel, is stranded.
     /// Nobody puts it back on the track: its driver reverses out (<see cref="Car.Reverse"/>, <see cref="AiDriver.Recover"/>) or calls the
     /// tow (<see cref="RequestTow"/>). It is no longer stranded once it drives freely. A car out of fuel cannot go on: only the tow helps.
     /// </summary>
@@ -2197,7 +2420,7 @@ public sealed class Race
     /// <summary>Stopped behind another slow car, not the cause of the trouble.</summary>
     private bool IsWaiting(Car car) => NearestAhead(car, 25, o => o.Velocity.Length < Physics.HazardClearSpeed && Track.SignedDelta(o.TrackS, car.TrackS) > 3, out _) != null;
 
-    public bool IsObstacle(Car car) => !car.InPitLane && (car.Stranded || VscActive && car.Hazard && car.Velocity.Length < Physics.HazardClearSpeed);
+    public bool IsObstacle(Car car) => !car.InPitLane && (car.Stranded || (Neutralised || InYellowSector(car)) && car.Hazard && car.Velocity.Length < Physics.HazardClearSpeed);
 
     private Car? NearestAhead(Car car, double range, Func<Car, bool> counts, out double gap)
     {
@@ -2254,6 +2477,13 @@ public sealed class Race
                     impact = Math.Max(impact, ResolvePair(a, b, oa, ob, r));
                 if (impact >= 0) RegisterContact(a, b, impact);
             }
+
+            // The safety car does not give way: it is back on its path in the next step.
+            if (SafetyCar.OnTrack && (SafetyCar.Car.Position - a.Position).LengthSquared < 49 &&
+                (!Track.HasBridge || Math.Abs(Track.SignedDelta(a.TrackS, SafetyCar.Car.TrackS)) < 40))
+                foreach (var oa in new[] { -axle, axle })
+                foreach (var ob in new[] { -axle, axle })
+                    ResolvePair(a, SafetyCar.Car, oa, ob, r);
         }
     }
 

@@ -334,6 +334,7 @@ public sealed class RaceCanvas : Control
             if (_showCornerHints) DrawCornerHintWorld(ctx);
             DrawSkidMarks(ctx, view);
             DrawLooseWheels(ctx);
+            DrawSectorLights(ctx, view);
             // Cars under the bridge, then the bridge deck, then cars on it (figure-of-eight tracks).
             foreach (var upper in new[] { false, true })
             {
@@ -347,6 +348,9 @@ public sealed class RaceCanvas : Control
                     if (!view.Contains(p)) continue;
                     DrawCar(ctx, car);
                 }
+
+                var sc = _race.SafetyCar.Car;
+                if ((!sc.InPitLane && track.OnBridge(sc.TrackS)) == upper && view.Contains(new Point(sc.Position.X, sc.Position.Y))) DrawSafetyCar(ctx, sc);
 
                 if (upper) continue;
                 PitCrewVisual.Draw(ctx, _race, view);
@@ -758,6 +762,42 @@ public sealed class RaceCanvas : Control
     private static readonly IBrush BlueFlagBrush = new ImmutableSolidColorBrush(Color.FromRgb(60, 140, 255));
     private static readonly IPen StrandedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 210, 40)), 0.6);
     private static readonly IBrush VscBrush = new ImmutableSolidColorBrush(Color.FromArgb(235, 235, 180, 20));
+
+    private static readonly IImmutableBrush LightAmber = new ImmutableSolidColorBrush(Color.FromRgb(255, 170, 0));
+    private static readonly IImmutableBrush LightDark = new ImmutableSolidColorBrush(Color.FromRgb(60, 62, 70));
+    private static readonly IImmutableBrush LightYellow = new ImmutableSolidColorBrush(Color.FromRgb(255, 225, 40));
+    private static readonly IImmutableBrush GlassBrush = new ImmutableSolidColorBrush(Color.FromRgb(40, 48, 62));
+
+    /// <summary>The safety car: a road car with a light bar, flashing while it is out.</summary>
+    private void DrawSafetyCar(DrawingContext ctx, Car car)
+    {
+        using var turn = ctx.PushTransform(Matrix.CreateRotation(car.Heading) * Matrix.CreateTranslation(car.Position.X, car.Position.Y));
+        ctx.FillRectangle(ShadowBrush, new Rect(-2.3, -0.85, 4.9, 2.1), 0.6f);
+        ctx.DrawRectangle(new ImmutableSolidColorBrush(car.Color), BodyOutline, new Rect(-2.35, -1, 4.7, 2), 0.6, 0.6);
+        ctx.FillRectangle(GlassBrush, new Rect(-1.5, -0.8, 2.4, 1.6), 0.4f);
+        ctx.FillRectangle(new ImmutableSolidColorBrush(car.Color), new Rect(-1.0, -0.75, 1.3, 1.5), 0.2f);
+        var on = !_race!.SafetyCar.Parked || _race.ScActive;
+        var first = (int)(_race.Time * 5) % 2 == 0;
+        ctx.FillRectangle(on && first ? LightAmber : LightDark, new Rect(-0.5, -0.7, 0.4, 0.65), 0.1f);
+        ctx.FillRectangle(on && !first ? LightAmber : LightDark, new Rect(-0.5, 0.05, 0.4, 0.65), 0.1f);
+    }
+
+    /// <summary>A light on both sides of the track where a sector starts: flashing yellow while there is danger in it.</summary>
+    private void DrawSectorLights(DrawingContext ctx, Rect view)
+    {
+        var track = _race!.Track;
+        for (var i = 0; i < track.SectorCount; i++)
+        {
+            var yellow = _race.IsYellow(i) && (int)(_race.Time * 5) % 2 == 0;
+            foreach (var side in new[] { -1, 1 })
+            {
+                var at = track.PointAt(i * track.SectorLength, side * (track.HalfWidth + 1.6));
+                if (!view.Contains(new Point(at.X, at.Y))) continue;
+                if (yellow) using (ctx.PushOpacity(0.35)) ctx.DrawEllipse(LightYellow, null, new Point(at.X, at.Y), 2.2, 2.2);
+                ctx.DrawEllipse(yellow ? LightYellow : LightDark, BodyOutline, new Point(at.X, at.Y), 0.9, 0.9);
+            }
+        }
+    }
 
     private void DrawCar(DrawingContext ctx, Car car)
     {
@@ -1189,6 +1229,13 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"TOW +{Physics.SlipstreamTop * p.Slipstream * 100:0.0}%", 130, top + 12, 11, Hud.Cyan, true);
         Text(ctx, $"BRAKE {p.BrakePressure * 100:0}%", 130, top + 48, 11, p.BrakePressure > Physics.LockUpBrake ? Hud.Red : Hud.Grey, true); // red: locks the tyres
 
+        // Speed limit sign: yellow sector, VSC, or leading behind the safety car
+        if (race.SpeedLimited(p))
+        {
+            ctx.DrawEllipse(Hud.White, LimitSignPen, new Point(214, top + 32), 15, 15);
+            Text(ctx, $"{Physics.VscSpeed * 3.6:0}", 214, top + 24, 13, Hud.Black, true, TextAlign.Center);
+        }
+
         // Gear (right) and rev counter (full width)
         var redline = p.Rpm >= Physics.RedlineRpm;
         Text(ctx, p.InReverse ? "R" : p.AutoShifting && p.Speed < 0.5 && p.Throttle <= 0 ? "N" : $"{p.Gear}", 262, top + 2, 40, redline ? Hud.Red : Hud.White, true,
@@ -1206,7 +1253,7 @@ public sealed class RaceCanvas : Control
         var (kersText, kersBrush) = p.KersDeploying ? ("DEPLOY", Hud.Orange)
             : p.KersCoastHarvesting ? ("AUTO CHG", Hud.Green)
             : p.KersCharging ? ("CHARGE", Hud.Green)
-            : p.KersBlocked ? ("VSC LIMIT", Hud.Grey)
+            : p.KersBlocked ? ("130 LIMIT", Hud.Grey)
             : p.KersMode == 0 ? ("SAVING", Hud.Grey)
             : p.KersBattery <= 0 ? ("EMPTY", Hud.Red)
             : ("READY", Hud.Grey);
@@ -1410,6 +1457,8 @@ public sealed class RaceCanvas : Control
         Label(4, (wet <= 0 ? "DRY" : wet >= 1 ? "WET" : $"{wet * 100:0}%") + trend, wet > 0 || weather.Raining ? Hud.Blue : Hud.White);
     }
 
+    private static readonly IPen SectorTick = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(200, 204, 214)), 1);
+
     private void DrawMinimap(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
@@ -1430,10 +1479,25 @@ public sealed class RaceCanvas : Control
         {
             ctx.DrawGeometry(null, new ImmutablePen(Hud.Grey, 4 / scale, lineJoin: PenLineJoin.Round), v.CentreLine);
             ctx.DrawGeometry(null, new ImmutablePen(Hud.Cyan, 4 / scale, lineJoin: PenLineJoin.Round), v.DrsLine);
+            for (var i = 0; i < t.SectorCount; i++)
+                if (race.IsYellow(i)) ctx.DrawGeometry(null, new ImmutablePen(LightYellow, 6 / scale, lineJoin: PenLineJoin.Round), v.SectorLines[i]);
         }
 
         var det = new Point(t.PointAt(t.DrsDetectionS).X, t.PointAt(t.DrsDetectionS).Y).Transform(m);
         ctx.FillRectangle(Hud.White, new Rect(det.X - 1.5, det.Y - 1.5, 3, 3));
+        for (var i = 0; i < t.SectorCount; i++) // where the sectors start
+        {
+            var s = i * t.SectorLength;
+            var across = t.HalfWidth + 3 / scale;
+            var a = t.PointAt(s, -across);
+            var b = t.PointAt(s, across);
+            ctx.DrawLine(SectorTick, new Point(a.X, a.Y).Transform(m), new Point(b.X, b.Y).Transform(m));
+        }
+        if (!race.SafetyCar.Parked)
+        {
+            var sc = new Point(race.SafetyCar.Car.Position.X, race.SafetyCar.Car.Position.Y).Transform(m);
+            ctx.DrawRectangle(LightAmber, new ImmutablePen(new ImmutableSolidColorBrush(Colors.White), 1.5), new Rect(sc.X - 4, sc.Y - 4, 8, 8));
+        }
         var start = t.PointAt(0);
         var sp = new Point(start.X, start.Y).Transform(m);
         ctx.FillRectangle(Hud.White, new Rect(sp.X - 2, sp.Y - 5, 4, 10));
@@ -1493,7 +1557,7 @@ public sealed class RaceCanvas : Control
         }
 
         // Virtual safety car (DRS is off meanwhile, so it takes the DRS banner's place)
-        if (race.VscActive && race.State == RaceState.Running) DrawVscBanner(ctx, w);
+        if (race.State == RaceState.Running && (race.Neutralised || race.YellowAhead(p) != null)) DrawCautionBanner(ctx, w, h);
 
         // Double yellow: a stranded car ahead
         if (race.PlayerStuckCarAhead is { } stuck && race.State == RaceState.Running)
@@ -1517,7 +1581,7 @@ public sealed class RaceCanvas : Control
             Text(ctx, "Car too damaged? G = call the tow", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
 
         // DRS available: flashy banner while the player may open it
-        if (race.State == RaceState.Running && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
+        if (race.State == RaceState.Running && race.YellowAhead(p) == null && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
             DrawDrsBanner(ctx, w);
 
         // Pit entry reminder
@@ -1543,7 +1607,7 @@ public sealed class RaceCanvas : Control
             else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
             else if (p.DriveThroughs > 0)
                 warn = race.DriveThroughDue(p) ? p.PitRequested ? "DRIVE-THROUGH PENALTY - a pit stop does not count [P to cancel it]" : "DRIVE-THROUGH PENALTY - drive through the pits"
-                    : race.VscActive ? "DRIVE-THROUGH PENALTY - wait for the green flag"
+                    : race.Neutralised ? "DRIVE-THROUGH PENALTY - wait for the green flag"
                     : $"PENALTY NOT SERVED - +{p.DriveThroughs * Physics.UnservedPenaltyTime:0}s at the finish";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
@@ -1570,21 +1634,45 @@ public sealed class RaceCanvas : Control
         Text(ctx, "press SPACE to open", w / 2, y + 38, 13, on ? Hud.White : Hud.Cyan, true, TextAlign.Center);
     }
 
-    private void DrawVscBanner(DrawingContext ctx, double w)
+    private static readonly IPen LimitSignPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(220, 30, 30)), 4);
+    private static readonly IPen YellowFramePen = new ImmutablePen(LightYellow, 8);
+
+    /// <summary>Virtual safety car, safety car or a yellow sector: what it is and what the player has to do.</summary>
+    private void DrawCautionBanner(DrawingContext ctx, double w, double h)
     {
         var race = _race!;
-        var on = !race.VscEnding || (int)(race.Time * 4) % 2 == 0;
-        const double width = 480, height = 58, y = 86;
+        var p = race.Player;
+        var limit = $"{Physics.VscSpeed * 3.6:0} km/h";
+        var yellow = race.YellowAhead(p);
+        var here = race.InYellowSector(p);
+        var ending = race.VscEnding || race.ScComingIn;
+        var blink = (int)(race.Time * 4) % 2 == 0;
+        // Only ahead: a dark banner. Filled yellow as soon as the car is limited.
+        var on = race.Neutralised ? !ending || blink : here;
+        if (here && blink) ctx.DrawRectangle(null, YellowFramePen, new Rect(4, 4, w - 8, h - 8)); // flashing frame round the screen: inside the yellow sector
+        const double width = 520, height = 58, y = 86;
         var rect = new Rect(w / 2 - width / 2, y, width, height);
         ctx.FillRectangle(on ? VscBrush : Hud.Panel, rect, 10);
-        Text(ctx, race.VscEnding ? "VSC ENDING" : "VIRTUAL SAFETY CAR", w / 2, y + 4, 28, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
-        var limit = $"{Physics.VscSpeed * 3.6:0} km/h";
-        var rule = !race.VscOrdering ? $"limit {limit} - no overtaking"
-            : race.VscGiveBackTo(race.Player) is { } owed ? $"let {owed.Name} past in {Math.Ceiling(race.VscGiveBackTimeLeft(race.Player)):0}s or get a penalty"
-            : race.VscLimited(race.Player) ? $"track clear - you lead: limit {limit}"
-            : race.VscWavedBy(race.Player) ? "waved by - pass the queue and the leader to get a lap back"
-            : race.VscCarToFollow(race.Player) is not { } follow ? "track clear - close up in order, no overtaking"
-            : $"your place is behind {follow.Name} - no overtaking";
+
+        var title = race.ScActive ? race.ScComingIn ? "SAFETY CAR IN THIS LAP" : "SAFETY CAR"
+            : race.VscActive ? race.VscEnding ? "VSC ENDING" : "VIRTUAL SAFETY CAR"
+            : here ? $"YELLOW SECTOR - {limit}" : "YELLOW SECTOR AHEAD";
+        string rule;
+        if (!race.Neutralised) rule = here ? $"you are in sector {yellow + 1}: danger on track, speed limited" : $"danger in sector {yellow + 1}, the next one: limit {limit}";
+        else if (race.VscGiveBackTo(p) is { } owed)
+            rule = $"let {(owed == race.SafetyCar.Car ? "the safety car" : owed.Name)} past in {Math.Ceiling(race.VscGiveBackTimeLeft(p)):0}s or get a penalty";
+        else if (race.VscActive) rule = $"{(here ? "you are in the yellow sector - " : "")}limit {limit} - no overtaking";
+        else if (here) rule = $"you are in the yellow sector - limit {limit}, no overtaking";
+        else if (race.VscWavedBy(p)) rule = "waved by - you may pass the queue, the leader and the safety car";
+        else if (race.VscLeader == p)
+            rule = race.ScWaitsForLeader ? race.SafetyCar.Parked ? "you lead - the safety car waits for you at the pit exit" : "you lead - stay behind the safety car"
+                : race.SafetyCar.OnTrack ? "you lead - stay behind the safety car" : $"you lead - limit {limit}, green flag at the line";
+        else if (race.MustStayBehind(p) is { } next)
+            rule = $"stay behind {next.Name} - no overtaking";
+        else if (race.VscCarToFollow(p) is { } follow)
+            rule = $"your place is behind {follow.Name}{(race.ScWaitsForLeader && race.SafetyCar.OnTrack ? " - you may pass only the safety car" : " - no overtaking")}";
+        else rule = "close up in order, no overtaking";
+        Text(ctx, title, w / 2, y + 4, 28, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
         Text(ctx, rule, w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
     }
 

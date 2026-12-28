@@ -32,7 +32,7 @@ public sealed class TeamRadio
 
     private int _lap;
     private bool _halfLapDone, _pitCallDone, _planSaid;
-    private bool _vscOn, _vscOrdering, _vscEnding, _finished, _pitRequested;
+    private bool _vscOn, _scOn, _scComingIn, _wavedBy, _vscEnding, _finished, _pitRequested;
     private int _penalties;
     private Car? _gapTo;
     private double _gapBefore = double.NaN;
@@ -246,10 +246,10 @@ public sealed class TeamRadio
     private void WatchRace(Car p)
     {
         var window = Window();
-        if (_race.VscActive != _vscOn)
+        if (_race.Neutralised != _vscOn)
         {
-            _vscOn = _race.VscActive;
-            if (_vscOn && !p.InPitLane)
+            _vscOn = _race.Neutralised;
+            if (_vscOn && !p.InPitLane && !_race.ScActive)
             {
                 if (window is { } w && _race.CurrentLap(p) >= w.Earliest)
                     Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. This is a good moment to refuel, a stop costs less now.", 0, Kind.Urgent);
@@ -258,16 +258,29 @@ public sealed class TeamRadio
             }
             else if (!_vscOn) Say(RadioLevel.Necessary, "green", $"GREEN FLAG! GREEN GREEN GREEN!!!", 0, Kind.Urgent);
         }
-        if (_race.VscOrdering && !_vscOrdering && !p.InPitLane && !p.Stranded)
+        if (_race.ScActive != _scOn)
         {
-            if (_race.VscWavedBy(p)) Say(RadioLevel.Necessary, "vscorder", $"Track is clear, and you are waved by. Pass the queue and the leader to get your lap back.", 0, Kind.Urgent);
-            else if (_race.VscLeader == p) Say(RadioLevel.Necessary, "vscorder", $"Track is clear. You lead the queue, hold the speed limit.", 0, Kind.Urgent);
-            else if (_race.VscCarToFollow(p) is { } follow) Say(RadioLevel.Necessary, "vscorder", $"Track is clear. Your place is behind {follow.Name}. Close up, no overtaking.", 0, Kind.Urgent);
-            else Say(RadioLevel.Necessary, "vscorder", $"Track is clear. Close up behind the car ahead, no overtaking.", 0, Kind.Urgent);
+            _scOn = _race.ScActive;
+            if (_scOn && !p.InPitLane)
+                Say(RadioLevel.Necessary, "vsc", window is { } w && _race.CurrentLap(p) >= w.Earliest
+                    ? (FormattableString)$"Safety car, safety car. This is a good moment to refuel. No overtaking."
+                    : $"Safety car, safety car. No overtaking, close up behind the leader.", 0, Kind.Urgent);
         }
-        _vscOrdering = _race.VscOrdering;
-        if (_race.VscEnding && !_vscEnding) Say(RadioLevel.Necessary, "green", $"Get ready, green flag coming.", 0, Kind.Urgent);
+        var wavedBy = _race.VscWavedBy(p);
+        if (wavedBy && !_wavedBy) Say(RadioLevel.Necessary, "waveby", $"You are waved by. Pass the queue, the leader and the safety car to get your lap back.", 0, Kind.Urgent);
+        _wavedBy = wavedBy;
+        if (_race.VscEnding && !_vscEnding) Say(RadioLevel.Necessary, "green", $"VSC ending. Get ready, green flag coming.", 0, Kind.Urgent);
         _vscEnding = _race.VscEnding;
+        if (_race.ScComingIn && !_scComingIn && !_race.FlagOut)
+            Say(RadioLevel.Necessary, "green", _race.VscLeader == p
+                ? (FormattableString)$"Safety car in this lap. You lead: green flag when you cross the line."
+                : $"Safety car in this lap. No overtaking before the green flag.", 0, Kind.Urgent);
+        _scComingIn = _race.ScComingIn;
+        if (!_race.Neutralised && _race.YellowAhead(p) is { } yellow)
+        {
+            if (_race.InYellowSector(p)) Say(RadioLevel.Necessary, "yellowHere", $"You're in a yellow sector. Limit {Physics.VscSpeed * 3.6:0} km/h.", 15, Kind.Urgent);
+            else Say(RadioLevel.Normal, "yellow", $"Yellow flag ahead, sector {yellow + 1}. Careful.", 20, Kind.Urgent);
+        }
 
         if (p.DriveThroughs != _penalties)
         {
@@ -305,7 +318,7 @@ public sealed class TeamRadio
         {
             _halfLapDone = true;
             FuelPlan(p, window);
-            if (!_race.VscActive) Gaps(p, ahead, behind);
+            if (!_race.Neutralised) Gaps(p, ahead, behind);
         }
 
         // The pit call comes early enough to hear it, press P and move over.
@@ -321,7 +334,7 @@ public sealed class TeamRadio
         if (_race.PlayerStuckCarAhead is { } stuck)
             Say(RadioLevel.Necessary, "stuck", $"Careful, {stuck.Name} is stopped on track ahead.", 20, Kind.Urgent);
 
-        if (_race.VscActive) return;
+        if (_race.Neutralised) return;
         Places(p, place, ahead);
         if (behind != null && Gap(behind, p) is < 1.2 and var gb)
         {
@@ -353,7 +366,7 @@ public sealed class TeamRadio
         // Fuel use: every lap (with the lap time), or now and then with less radio; a thirsty lap is always worth a word.
         var usual = _race.ExpectedFuelPerLap(p);
         var laps = p.Fuel / usual;
-        if (_lap > 1 && used > usual * 1.06 && !_race.VscActive)
+        if (_lap > 1 && used > usual * 1.06 && !_race.Neutralised)
             Say(RadioLevel.Normal, "fueluse", $"You used {used * Physics.TankLiters:0.0} liters on that lap, more than usual. Lift a little before the corners.", 150);
         var time = MathUtil.FormatTime(p.LastLap).Replace(',', '.');
         var off = p.LastLap - p.BestLap;
@@ -529,7 +542,7 @@ public sealed class TeamRadio
             var fill = _race.PlayerFuelPlan() is { AddsFuel: true, Auto: true } plan ? F($" We'll fill to {plan.Target * Physics.TankLiters:0} liters.") : "";
             if (lap >= w.Latest)
                 Say(RadioLevel.Necessary, "box", $"Box this lap! There is no fuel for another one.{fill}", 0, Kind.Urgent);
-            else if (lap >= w.Earliest && _race.VscActive)
+            else if (lap >= w.Earliest && _race.Neutralised)
                 Say(RadioLevel.Necessary, "box", $"Box now! Best moment for fuel, the stop is cheap under the safety car.{fill}", 0, Kind.Urgent);
             else if (lap >= w.Earliest && NeedsWork(p))
                 Say(RadioLevel.Necessary, "box", $"Box this lap. We need fuel and {work}.{fill}", 0, Kind.Urgent);
@@ -537,7 +550,7 @@ public sealed class TeamRadio
                 Say(RadioLevel.Necessary, "box", $"Box this lap, this is the best moment for fuel. {where}", 0, Kind.Urgent);
             else if (lap >= w.Best)
                 Say(RadioLevel.Necessary, "box", $"Stay out, you'd come out near {traffic!.Name}. Box for fuel next lap.", 0, Kind.Urgent);
-            if (lap >= w.Best || lap >= w.Earliest && (_race.VscActive || NeedsWork(p))) return;
+            if (lap >= w.Best || lap >= w.Earliest && (_race.Neutralised || NeedsWork(p))) return;
         }
 
         if (_race.DriveThroughDue(p))

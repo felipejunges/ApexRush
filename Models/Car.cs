@@ -219,7 +219,7 @@ public static class Physics
     /// <summary>A computer driver that has not got free by itself after this long (s) calls the tow.</summary>
     public const double AiTowAfter = 25;
 
-    /// <summary>Virtual safety car: speed limit (m/s, about 130 km/h): for everyone on track while there is danger, then for the leader only...</summary>
+    /// <summary>Speed limit (m/s, about 130 km/h) in a yellow sector, for everyone under the virtual safety car, and of the safety car itself...</summary>
     public const double VscSpeed = 36;
 
     /// <summary>...reached by slowing down at this rate (m/s²), not instantly.</summary>
@@ -237,8 +237,17 @@ public static class Physics
     /// <summary>VSC trigger: a car on track slower than this (m/s) counts as stopped...</summary>
     public const double VscStopSpeed = 3;
 
-    /// <summary>...and one stopped for longer than this (s) brings out the VSC.</summary>
-    public const double VscStopTime = 3.5;
+    /// <summary>A sector that has been yellow for this long (s) brings out the VSC...</summary>
+    public const double VscYellowTime = 3;
+
+    /// <summary>...or this long when the player chose "less" VSC in the menu.</summary>
+    public const double VscLessYellowTime = 7;
+
+    /// <summary>A sector stays yellow this long (s) after the danger in it has gone.</summary>
+    public const double YellowClearTime = 1;
+
+    /// <summary>No yellow flags in the first seconds of a race: the whole grid is standing.</summary>
+    public const double YellowStartGrace = 5;
 
     /// <summary>A car stopped on track this long (s) is a hazard: the others may pass it, also under the VSC.</summary>
     public const double HazardStopTime = 0.5;
@@ -253,15 +262,8 @@ public static class Physics
     /// <summary>The AI does not slow down below this while there is space to steer around a stopped car (m/s): a standing car cannot move over.</summary>
     public const double ObstacleRollSpeed = 6;
 
-    /// <summary>The VSC stays out at least this long (s, "VSC ending" included), even once nobody is stopped.</summary>
-    public const double VscMinTime = 12;
-
-    /// <summary>VSC trigger: this many cars (or more) spun round on track at the same time (facing more than 90° off the track direction).</summary>
-    public const int VscSpinningCars = 3;
-
-    /// <summary>The same two triggers when the player chose "less" VSC in the menu.</summary>
-    public const double VscLessStopTime = 7;
-    public const int VscLessSpinningCars = 5;
+    /// <summary>"VSC ending" follows this long (s) after the danger has gone.</summary>
+    public const double VscGreenDelay = 5;
 
     /// <summary>Under the VSC the cars run single file on the racing line, this far (m) behind the car ahead.</summary>
     public const double VscFollowRoom = 15;
@@ -275,23 +277,41 @@ public static class Physics
     /// <summary>Added to the finishing time (s) for each drive-through penalty not served by the chequered flag: more than the drive-through costs.</summary>
     public const double UnservedPenaltyTime = 20;
 
-    /// <summary>The danger must be gone for this long (s) before the VSC starts putting the field back in order.</summary>
+    /// <summary>The danger must be gone for this long (s) before places gained are given back.</summary>
     public const double VscClearTime = 1.5;
 
-    /// <summary>Putting the field in order (places given back, everyone closed up behind the leader) takes at most this long (s); then the VSC ends anyway.</summary>
-    public const double VscOrderMaxTime = 45;
+    /// <summary>The VSC waits for places to be given back at most this long (s) after the danger has gone; then the order is accepted as it is.</summary>
+    public const double VscOrderMaxTime = 40;
 
-    /// <summary>The field is closed up when no car is further than this (m) behind the car ahead of it in the race.</summary>
-    public const double VscQueueGap = 60;
+    /// <summary>The leader has reached the safety car when it is this close (m) behind it.</summary>
+    public const double ScReachGap = 45;
+
+    /// <summary>Behind the safety car the field gets at most this long (s) to close up.</summary>
+    public const double ScGatherMaxTime = 300;
+
+    /// <summary>The safety car waits (slows down) for a leader further behind than this (m).</summary>
+    public const double ScWaitGap = 90;
+
+    /// <summary>"Safety car in this lap" needs at least this distance (m) to the pit entry.</summary>
+    public const double ScInNotice = 250;
+
+    /// <summary>The field is together when no car is further than this (m) behind the next one on the road.</summary>
+    public const double ScQueueGap = 45;
+
+    /// <summary>The safety car leaves its parking place when the leader needs this long (s) to the pit exit, or passes the pit entry...</summary>
+    public const double ScLeaveTime = 6.5;
+
+    /// <summary>...but not any more when it needs less than this: the safety car (3.2 s to the track) would come out behind it.</summary>
+    public const double ScTooLateTime = 4.2;
 
     /// <summary>While closing up, the computer drivers look this far (m) ahead for the back of the queue.</summary>
     public const double VscQueueLook = 250;
 
-    /// <summary>...but up to this long (s) while a waved-by lapped car on track has not passed the leader yet.</summary>
+    /// <summary>The safety car waits at most this long (s) for the waved-by lapped cars to pass the leader.</summary>
     public const double VscWaveByMaxTime = 90;
 
-    /// <summary>After the last waved-by car has passed the leader, the VSC stays out at least this much longer (s) before it starts ending.</summary>
-    public const double VscWaveByExtraTime = 10;
+    /// <summary>After the last waved-by car has passed the leader, the safety car stays out this much longer (s) before it goes in.</summary>
+    public const double VscWaveByExtraTime = 30;
 
     /// <summary>A car is moved to its pit box this many seconds after its driver called the tow.</summary>
     public const double TowDelay = 6;

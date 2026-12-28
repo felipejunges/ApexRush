@@ -572,6 +572,15 @@ public sealed class Track
         return s > Length / 2 ? s - Length : s;
     }
 
+    // ---- Sectors: the lap in equal parts, each with its own yellow flag.
+    private const double SectorTarget = 400;
+
+    public int SectorCount => Math.Max(6, (int)Math.Round(Length / SectorTarget));
+    public double SectorLength => Length / SectorCount;
+
+    /// <summary>Sector (0-based, the first one starts at the line) at lap distance <paramref name="s"/>.</summary>
+    public int SectorAt(double s) => Math.Min(SectorCount - 1, (int)(WrapS(s) / SectorLength));
+
     private static double SmoothStep(double t)
     {
         t = Math.Clamp(t, 0, 1);

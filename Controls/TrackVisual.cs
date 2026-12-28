@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using Avalonia;
 using Avalonia.Media;
@@ -57,6 +58,9 @@ public sealed class TrackVisual
     public Geometry CentreLine { get; }
     public Geometry DrsLine { get; }
 
+    /// <summary>Centre line of each sector (<see cref="Track.SectorAt"/>), for the minimap.</summary>
+    public Geometry[] SectorLines { get; }
+
     public TrackVisual(Track track)
     {
         _track = track;
@@ -72,6 +76,9 @@ public sealed class TrackVisual
 
         CentreLine = Polyline(i => track.Points[i], track.Count, true);
         DrsLine = Polyline(i => track.PointAt(track.DrsZoneStart + i * 4), (int)(track.DrsZoneLength / 4), false);
+
+        SectorLines = Enumerable.Range(0, track.SectorCount)
+            .Select(n => Polyline(i => track.PointAt(n * track.SectorLength + i * 4), (int)(track.SectorLength / 4) + 1, false)).ToArray();
 
         // The road: layers on top of each other, each piece ending exactly where the next one starts.
         for (var from = 0; from < track.Count; from += PieceLength)

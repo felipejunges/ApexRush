@@ -206,9 +206,8 @@ public partial class MenuViewModel : ViewModelBase
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscLess;
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscNone;
 
-    public string VscHint => IsVscNone ? "Never comes out. Drive past stopped cars with care."
-        : IsVscLess ? $"Only when a car is stopped on track for {Physics.VscLessStopTime:0} s, or {Physics.VscLessSpinningCars} cars spin at once."
-        : $"When a car is stopped on track for {Physics.VscStopTime:0.#} s, or {Physics.VscSpinningCars} cars spin at once.";
+    public string VscHint => IsVscNone ? "Neither the VSC nor the safety car comes out: only yellow sectors, limited to 130 km/h."
+        : $"VSC when a sector has been yellow for {(IsVscLess ? Physics.VscLessYellowTime : Physics.VscYellowTime):0} s. Safety car when a car loses a wheel.";
 
     [ObservableProperty] private bool _isAutomatic = true;
     [ObservableProperty] private bool _isManual;
