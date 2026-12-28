@@ -95,7 +95,10 @@ public sealed record RaceSettings
     /// <summary>Share of the full wear and fuel rate (4x = 1).</summary>
     public double ConsumptionRate => (double)Consumption / FullConsumption;
 
-    public TrackConditions Conditions { get; init; } = TrackConditions.Dry;
+    public TrackConditions Conditions { get; init; } = TrackConditions.RainChance;
+
+    /// <summary>Percent of the time that it rains, on average (0 = never, 100 = always); see <see cref="TrackConditions.RainChance"/>.</summary>
+    public int RainChance { get; init; }
 
     /// <summary>Custom conditions: the weather at the start.</summary>
     public WeatherStage StartWeather { get; init; }
@@ -618,9 +621,9 @@ public sealed class Race
         _ => double.NegativeInfinity
     };
 
-    /// <summary>The tyres the player starts on. With random weather the choice was made blind: the team fits what the start needs.</summary>
+    /// <summary>The tyres the player starts on. When the weather is drawn by lot the choice was made blind: the team fits what the start needs.</summary>
     private TyreCompound StartTyres(RaceSettings settings) =>
-        settings.Conditions != TrackConditions.Random || SuitsWeather(settings.StartCompound) ? settings.StartCompound
+        settings.Conditions != TrackConditions.RainChance || settings.RainChance <= 0 || SuitsWeather(settings.StartCompound) ? settings.StartCompound
         : RainTyres ?? TyreCompound.Soft;
 
     /// <summary>The plan for the player's next stop: rain tyres in the wet, otherwise the other slick.</summary>

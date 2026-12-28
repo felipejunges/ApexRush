@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace ApexRush.Models;
@@ -22,7 +23,8 @@ public sealed record MenuSettings
     public int Laps { get; init; } = 5;
     public int Minutes { get; init; } = 5;
     public int Consumption { get; init; } = RaceSettings.FullConsumption;
-    public TrackConditions Conditions { get; init; } = TrackConditions.Dry;
+    public TrackConditions Conditions { get; init; } = TrackConditions.RainChance;
+    public int RainChance { get; init; }
     public WeatherStage StartWeather { get; init; }
     public IReadOnlyList<WeatherChange>? WeatherChanges { get; init; } = [];
     public TyreCompound StartCompound { get; init; } = TyreCompound.Soft;
@@ -44,7 +46,13 @@ public sealed record MenuSettings
     {
         try
         {
-            if (File.Exists(FilePath) && JsonSerializer.Deserialize<MenuSettings>(File.ReadAllText(FilePath), Json) is { } saved) return saved;
+            if (File.Exists(FilePath) && JsonNode.Parse(File.ReadAllText(FilePath)) is JsonObject file)
+            {
+                // Saved before the rain percentage replaced these three options.
+                int? rain = file["Conditions"]?.ToString() switch { "Dry" => 0, "Wet" => 100, "Random" => 40, _ => null };
+                if (rain != null) (file["Conditions"], file["RainChance"]) = (nameof(TrackConditions.RainChance), rain.Value);
+                if (file.Deserialize<MenuSettings>(Json) is { } saved) return saved;
+            }
         }
         catch (Exception e)
         {

@@ -7,14 +7,11 @@ namespace ApexRush.Models;
 /// <summary>Track conditions chosen in the menu.</summary>
 public enum TrackConditions
 {
-    /// <summary>Sunny all the time.</summary>
-    Dry,
-
-    /// <summary>Rain all the time.</summary>
-    Wet,
-
-    /// <summary>The start and the list of changes are drawn by lot; only the forecast tells what is coming.</summary>
-    Random,
+    /// <summary>
+    /// The start and the list of changes are drawn by lot, so that it rains <see cref="RaceSettings.RainChance"/> percent of the
+    /// time on average: 0 is sunny all the time, 100 rain all the time. Only the forecast tells what is coming.
+    /// </summary>
+    RainChance,
 
     /// <summary>The start and the list of changes are set in the menu.</summary>
     Custom,
@@ -67,14 +64,13 @@ public sealed class Weather
         _conditions = settings.Conditions;
         Stage = _conditions switch
         {
-            TrackConditions.Wet => WeatherStage.Rain,
-            TrackConditions.Random => RandomStart(rnd.NextDouble()),
+            TrackConditions.RainChance => RandomStart(settings.RainChance / 100.0, rnd),
             TrackConditions.Custom => settings.StartWeather,
             _ => WeatherStage.Sunny
         };
         Plan = _conditions switch
         {
-            TrackConditions.Random => RandomPlan(Stage, sessionTime, rnd),
+            TrackConditions.RainChance => RandomPlan(Stage, settings.RainChance / 100.0, sessionTime, rnd),
             TrackConditions.Custom => settings.WeatherChanges.OrderBy(c => c.Minute).ToList(),
             _ => []
         };
@@ -190,29 +186,37 @@ public sealed class Weather
     private static WeatherStage Step(WeatherStage stage, int step) =>
         (WeatherStage)Math.Clamp((int)stage + step, (int)WeatherStage.Sunny, (int)WeatherStage.Thunderstorm);
 
-    /// <summary>It rains at the start in two sessions out of five.</summary>
-    private static WeatherStage RandomStart(double r) =>
-        r < 0.35 ? WeatherStage.Sunny
-        : r < 0.60 ? WeatherStage.Cloudy
-        : r < 0.77 ? WeatherStage.LightRain
-        : r < 0.93 ? WeatherStage.Rain
-        : WeatherStage.Thunderstorm;
+    /// <summary>How much of the time each stage gets when it rains this share of the time (they add up to 1).</summary>
+    private static double[] Shares(double rain) => [(1 - rain) * 0.58, (1 - rain) * 0.42, rain * 0.42, rain * 0.40, rain * 0.18];
+
+    private static WeatherStage RandomStart(double rain, Random rnd)
+    {
+        if (rain <= 0) return WeatherStage.Sunny;
+        var r = rnd.NextDouble();
+        var shares = Shares(rain);
+        var stage = WeatherStage.Sunny;
+        while (stage < WeatherStage.Thunderstorm && r >= shares[(int)stage]) r -= shares[(int)stage++];
+        return stage;
+    }
 
     /// <summary>
-    /// One stage better or worse each time, about three changes in a session: a single stage often makes little difference.
+    /// One stage better or worse each time: a single stage often makes little difference. A step to a stage that should get
+    /// less of the time is only taken that much of the times, which keeps the <see cref="Shares"/> right during the whole session.
     /// The list goes on well past the expected end, as practice and slow races last longer.
     /// </summary>
-    private static List<WeatherChange> RandomPlan(WeatherStage stage, double sessionTime, Random rnd)
+    private static List<WeatherChange> RandomPlan(WeatherStage stage, double rain, double sessionTime, Random rnd)
     {
         var plan = new List<WeatherChange>();
+        if (rain <= 0) return plan;
+        var shares = Shares(rain);
         var time = 0.0;
         while (true)
         {
-            time += Math.Max(60, sessionTime * (0.1 + 0.4 * rnd.NextDouble()));
+            time += Math.Max(60, sessionTime * (0.04 + 0.16 * rnd.NextDouble()));
             if (time > Math.Max(3 * sessionTime, 3 * 3600)) return plan;
-            stage = stage == WeatherStage.Sunny ? WeatherStage.Cloudy // at either end there is only one way to go
-                : stage == WeatherStage.Thunderstorm ? WeatherStage.Rain
-                : Step(stage, rnd.Next(2) == 0 ? -1 : 1);
+            var next = Step(stage, rnd.Next(2) == 0 ? -1 : 1);
+            if (next == stage || rnd.NextDouble() * shares[(int)stage] >= shares[(int)next]) continue;
+            stage = next;
             plan.Add(new WeatherChange(time / 60, stage));
         }
     }

@@ -136,12 +136,14 @@
 
                             <TextBlock Classes="h2" Text="TRACK CONDITIONS"/>
                             <WrapPanel>
-                                <RadioButton GroupName="conditions" Content="Dry" IsChecked="{Binding IsTrackDry}"/>
-                                <RadioButton GroupName="conditions" Content="Wet" IsChecked="{Binding IsTrackWet}"/>
-                                <RadioButton GroupName="conditions" Content="Random" IsChecked="{Binding IsTrackRandom}"/>
+                                <RadioButton GroupName="conditions" Content="% of rain" IsChecked="{Binding IsTrackRain}"/>
                                 <RadioButton GroupName="conditions" Content="Custom" IsChecked="{Binding IsTrackCustom}"/>
                                 <RadioButton GroupName="conditions" Content="God mode" IsChecked="{Binding IsTrackGodMode}"/>
                             </WrapPanel>
+                            <DockPanel IsVisible="{Binding IsTrackRain}">
+                                <TextBlock DockPanel.Dock="Right" Text="{Binding RainChanceText}" VerticalAlignment="Center" Width="50" TextAlignment="Right"/>
+                                <Slider Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" Value="{Binding RainChance}"/>
+                            </DockPanel>
                             <StackPanel IsVisible="{Binding IsTrackCustom}" Margin="0,6,0,0">
                                 <Grid ColumnDefinitions="72,38,*,40">
                                     <TextBlock Grid.ColumnSpan="2" Text="At the start" VerticalAlignment="Center"/>
