@@ -131,14 +131,15 @@ public sealed class TrackVisual
         var sign = track.PitSign;
         var off = track.PitOffset;
         var pts = new List<Vec2>();
-        for (var s = track.PitEntryS; s <= track.PitExitS; s += 2) pts.Add(track.PointAt(s, track.PitRoadLateral(s, off)));
+        for (var s = track.PitEntryS; s <= track.PitExitS; s += 2) pts.Add(track.PitPointAt(s, track.PitRoadLateral(s, off)));
         AddLine(_pitEdge, pts, 8.8, true);
         AddLine(_pitRoad, pts, 8, true);
 
         // Pit wall between the track and the pit lane.
         var wallLat = sign * (track.HalfWidth + 3.6);
-        _pitWall = Polyline(i => track.PointAt(track.PitLaneStartS - 8 + i * 2, wallLat),
-            (int)((track.PitLaneEndS - track.PitLaneStartS + 16) / 2), false);
+        // Only where the pit lane runs beside the straight: grass lies between them where it goes its own way.
+        double wallFrom = track.PitWallFromS, wallTo = track.PitWallToS;
+        _pitWall = Polyline(i => track.PointAt(wallFrom + i * 2, wallLat), (int)((wallTo - wallFrom) / 2), false);
 
         _pitBoxes = new StreamGeometry();
         using (var g = ((StreamGeometry)_pitBoxes).Open())
@@ -180,7 +181,7 @@ public sealed class TrackVisual
                     var i = (start + k) % track.Count;
                     var lat = track.WallAt(i, side);
                     var prev = track.WallAt(i - 1, side);
-                    var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3;
+                    var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3 && track.Definition.WallSections.Length == 0; // a wall on part of the track angles in instead
                     if (run.Count > 0 && (double.IsNaN(lat) || step))
                     {
                         if (step) run.Add(track.Points[i] + track.Normals[i] * (prev + side * 0.5));
@@ -331,8 +332,8 @@ public sealed class TrackVisual
         }
 
         DrawJunction(ctx);
-        PaintLabel(ctx, view, "PIT IN", tr.PitEntryS + 18, tr.PitRoadLateral(tr.PitEntryS + 18, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 220, 60));
-        PaintLabel(ctx, view, "PIT OUT", tr.PitExitS - 22, tr.PitRoadLateral(tr.PitExitS - 22, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 255, 255));
+        PaintLabel(ctx, view, "PIT IN", tr.PitEntryS + 18, tr.PitRoadLateral(tr.PitEntryS + 18, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 220, 60), inPits: true);
+        PaintLabel(ctx, view, "PIT OUT", tr.PitExitS - 22, tr.PitRoadLateral(tr.PitExitS - 22, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 255, 255), inPits: true);
 
         // DRS: dashed detection line before the zone, then zone start/end lines, dashed edges and painted labels.
         var t = _track;
@@ -395,11 +396,11 @@ public sealed class TrackVisual
             }
     }
 
-    private void PaintLabel(DrawingContext ctx, Rect view, string text, double s, double lateral, double size, Color color, double turn = 0)
+    private void PaintLabel(DrawingContext ctx, Rect view, string text, double s, double lateral, double size, Color color, double turn = 0, bool inPits = false)
     {
-        var p = _track.PointAt(s, lateral);
+        var p = inPits ? _track.PitPointAt(s, lateral) : _track.PointAt(s, lateral);
         if (!view.Contains(P(p))) return; // the view has a 20 m margin, more than half a label
-        var ang = _track.TangentAt(s).Angle + turn;
+        var ang = (inPits ? _track.PitTangentAt(s) : _track.TangentAt(s)).Angle + turn;
         using (ctx.PushTransform(Matrix.CreateRotation(ang) * Matrix.CreateTranslation(p.X, p.Y)))
         {
             var ft = TextCache.Get(text, size, new ImmutableSolidColorBrush(color), true);
@@ -420,8 +421,8 @@ public sealed class TrackVisual
                 var lat = s < t.PitEntryS
                     ? t.PitSign * (t.HalfWidth - 2.5)
                     : t.PitRoadLateral(s, t.PitOffset);
-                var p = t.PointAt(s, lat);
-                var ahead = t.PointAt(s + 3, s + 3 < t.PitEntryS ? lat : t.PitRoadLateral(s + 3, t.PitOffset));
+                var p = t.PitPointAt(s, lat);
+                var ahead = t.PitPointAt(s + 3, s + 3 < t.PitEntryS ? lat : t.PitRoadLateral(s + 3, t.PitOffset));
                 var dir = (ahead - p).Normalized();
                 var side = dir.Perp * 2.8;
                 var geo = new StreamGeometry();

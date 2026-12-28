@@ -44,7 +44,10 @@ public sealed class SafetyCar
 
     public bool Parked => _place == Place.Parked;
 
-    private double ParkingS => _track.PitLaneEndS - 7;
+    private double ParkingS => _track.PitBoxesEndS - 7;
+
+    /// <summary>How long (s) it needs from its parking place to the track: 3.2 s on most tracks, longer where the pit road is.</summary>
+    public double TimeToTrack => (_track.PitReleaseS - ParkingS) / Physics.PitSpeedLimit + 1.85;
 
     private void Park()
     {
@@ -137,7 +140,7 @@ public sealed class SafetyCar
         }
 
         var onExit = Car.OnPitExit;
-        Car.PlaceAt(_track, _s, _lateral, 0);
+        Car.PlaceAt(_track, _s, _lateral, 0, _place is Place.Leaving or Place.Entering);
         Car.OnPitExit = onExit;
         Car.Heading += Math.Atan2(_lateral - before, Math.Max(moved, 0.02));
         Car.Speed = _speed;

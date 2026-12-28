@@ -47,6 +47,12 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// </summary>
     public bool OuterWall { get; init; }
 
+    /// <summary>
+    /// Walls on parts of the track only: the side (-1 left, +1 right) and points along the wall (metres from the start line, metres beyond
+    /// the edge), straight in between. The pit wall is added by itself.
+    /// </summary>
+    public (int Side, (double S, double Margin)[] Points)[] WallSections { get; init; } = [];
+
     /// <summary>Which side of the main straight the pit lane is placed (+1 / -1).</summary>
     public int PitSide { get; init; } = -1;
 
@@ -55,6 +61,18 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// the track). 0 = automatic: on the main straight. The pit boxes stay on the main straight either way.
     /// </summary>
     public double PitEntryBefore { get; init; }
+
+    /// <summary>
+    /// Where the pit road is back at the edge of the track, in metres after the start line (it then runs past the first corners).
+    /// 0 = automatic: on the main straight. The pit boxes stay on the main straight either way.
+    /// </summary>
+    public double PitExitAfter { get; init; }
+
+    /// <summary>
+    /// Stretches (metres from the start line, negative = before it) where the pit road does not follow the track but runs in a smooth
+    /// curve of its own from one end to the other: straight on past a chicane, or across the inside of a corner.
+    /// </summary>
+    public (double From, double To)[] PitShortcuts { get; init; } = [];
 
     /// <summary>
     /// Typical fuel burn here relative to the nominal rate (<see cref="Physics.FullTankRange"/>), measured with Hard computer
@@ -377,7 +395,21 @@ public static class TrackLibrary
                 (13, -28), (5, -22), (-1, -13)),
             Width = 15,
             GrassColor = Color.FromRgb(70, 128, 62), SceneryColor = Color.FromRgb(38, 90, 44),
-            Scenery = SceneryKind.Trees, FuelBurn = 0.72, RaceSpeed = 44, PitSide = -1
+            Scenery = SceneryKind.Trees, FuelBurn = 0.72, RaceSpeed = 44, PitSide = -1,
+            // As on the real circuit: straight on at the final chicane, past the inside of turn 1 and out after the turn 2 hairpin.
+            PitEntryBefore = 192, PitExitAfter = 510, PitShortcuts = [(-192, -105), (215, 412)],
+            // The real barriers (OpenStreetMap, tools/tracks/walls.py); open at turns 1 and 2, the hairpin and in the run-offs.
+            WallSections =
+            [
+                (-1, [(-1304, 10.5), (-1280, 2.5), (-1024, 2.5)]),
+                (-1, [(-994, 11.4), (-970, 3.4), (-952, 6.4), (-944, 6.4), (-936, 4), (-920, 2.5), (-742, 2.5), (-740, 6.7), (-732, 6.7), (-704, 2.5), (-200, 2.5)]),
+                (-1, [(536, 11.1), (560, 3.1), (702, 2.5), (706, 4.4), (710, 8.5), (752, 8.8), (772, 2.5), (1004, 2.5), (1006, 4), (1056, 2.7)]),
+                (-1, [(1158, 14.4), (1182, 6.4), (1204, 2.5), (1654, 2.5), (1666, 4.6)]),
+                (1, [(-1482, 12.1), (-1458, 4.1), (-1424, 2.5), (-1386, 2.5)]),
+                (1, [(-1352, 6.4), (-1330, 4.7), (-1324, 6.4), (-1316, 6.4), (-1302, 2.5), (-972, 2.5), (-944, 7.5), (-888, 3.5), (-842, 3.8), (-828, 2.8), (-652, 2.5), (-642, 4.6), (-578, 2.6), (-500, 3), (-498, 5.3), (-490, 5.3), (-468, 2.5), (-180, 2.5), (-172, 4.5), (-152, 4.7), (-120, 3.7), (-114, 2.5), (40, 2.5), (168, 3), (188, 3.9), (222, 7.9)]),
+                (1, [(270, 15.8), (294, 7.8), (328, 5.8), (352, 6)]),
+                (1, [(438, 10.5), (462, 2.5), (562, 2.5), (564, 4.1), (604, 4.8), (704, 2.5), (742, 2.5), (756, 3.8), (766, 2.5), (1066, 2.5)])
+            ]
         },
         new()
         {

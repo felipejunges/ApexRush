@@ -298,11 +298,11 @@ public static class Physics
     /// <summary>The field is together when no car is further than this (m) behind the next one on the road.</summary>
     public const double ScQueueGap = 45;
 
-    /// <summary>The safety car leaves its parking place when the leader needs this long (s) to the pit exit, or passes the pit entry...</summary>
-    public const double ScLeaveTime = 6.5;
+    /// <summary>The safety car leaves its parking place this long (s) before it must (<see cref="SafetyCar.TimeToTrack"/>): it comes out clearly ahead of the leader...</summary>
+    public const double ScLeaveMargin = 3.3;
 
-    /// <summary>...but not any more when it needs less than this: the safety car (3.2 s to the track) would come out behind it.</summary>
-    public const double ScTooLateTime = 4.2;
+    /// <summary>...but it does not leave any more with less than this in hand: it would come out behind the leader.</summary>
+    public const double ScTooLateMargin = 1.0;
 
     /// <summary>While closing up, the computer drivers look this far (m) ahead for the back of the queue.</summary>
     public const double VscQueueLook = 250;
@@ -1154,7 +1154,7 @@ public sealed class Car
         if (InPitLane || EngineStopped || LostControl) Reverse = false;
         if (InPitLane) ReverseSpeed = 0;
 
-        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral) && !track.OnPitExitRoad(TrackS, Lateral);
+        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral, Position) && !track.OnPitExitRoad(TrackS, Lateral);
         var massFactor = 1 + 0.12 * Fuel;
         var maxLat = MaxLateral(OffTrack);
 
@@ -1411,10 +1411,17 @@ public sealed class Car
         _lastTrackedPosition = Position;
         var idx = track.FindNearest(Position, TrackIndex);
         var (s, lat) = track.Project(Position, idx);
+        var onPitShortcut = false;
+        if (InPitLane && track.ProjectOnPitShortcut(Position, TrackS) is { } pit)
+        {
+            (s, lat) = pit;
+            idx = track.Wrap((int)Math.Round(s / Track.Spacing));
+            onPitShortcut = true;
+        }
         var ds = s - TrackS;
         if (ds < -track.Length / 2) ds += track.Length;
         if (ds > track.Length / 2) ds -= track.Length;
-        if (Math.Abs(ds) > moved + 8)
+        if (Math.Abs(ds) > moved + 8 && !onPitShortcut)
         {
             // Far off the track the closest point can be on another part of the circuit: the car did not get there
             // (no shortcuts across the infield after a crash) - keep following its own part of the lap.
@@ -1446,11 +1453,11 @@ public sealed class Car
 
     private Vec2 _lastTrackedPosition;
 
-    public void PlaceAt(Track track, double s, double lateral, double progress)
+    public void PlaceAt(Track track, double s, double lateral, double progress, bool inPits = false)
     {
-        Position = track.PointAt(s, lateral);
+        Position = inPits ? track.PitPointAt(s, lateral) : track.PointAt(s, lateral);
         _lastTrackedPosition = Position;
-        Heading = track.TangentAt(s).Angle;
+        Heading = (inPits ? track.PitTangentAt(s) : track.TangentAt(s)).Angle;
         TrackIndex = track.Wrap((int)Math.Round(track.WrapS(s) / Track.Spacing));
         TrackS = track.WrapS(s);
         Lateral = lateral;

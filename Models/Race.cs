@@ -1073,6 +1073,13 @@ public sealed class Race
 
         if (!inGate) return;
         var turnedIn = car.Lateral * Track.PitSign > Track.HalfWidth + Track.PitTurnInDepth;
+        // Straight on past a corner: decided where the two roads part, by which one the car points along more. Otherwise it only runs wide.
+        if (!Track.PitBesideTrack(car.TrackS))
+        {
+            double road = Track.PitTangentAt(car.TrackS).Angle, track = Track.TangentAt(car.TrackS).Angle;
+            turnedIn &= Track.OnPitEntryRoad(car.TrackS, car.Lateral, car.Position) && Math.Abs(MathUtil.WrapAngle(track - road)) > 0.4 &&
+                        Math.Abs(MathUtil.WrapAngle(car.Heading - road)) < Math.Abs(MathUtil.WrapAngle(car.Heading - track));
+        }
         // Human drivers must steer in; computer drivers take the entry when they planned a stop.
         if (car.Ai == null ? turnedIn : car.PitRequested || car.DriveThroughPlanned && DriveThroughDue(car)) EnterPitLane(car);
     }
@@ -1239,7 +1246,7 @@ public sealed class Race
     private void SteerAlong(Car car, double s, Func<double, double> lateralAt)
     {
         var look = 6 + car.Speed * 0.3;
-        var target = Track.PointAt(s + look, lateralAt(s + look));
+        var target = Track.PitPointAt(s + look, lateralAt(s + look));
         var to = target - car.Position;
         var alpha = MathUtil.WrapAngle(to.Angle - car.Heading);
         var kappa = 2 * Math.Sin(alpha) / Math.Max(to.Length, 1);
@@ -1971,8 +1978,10 @@ public sealed class Race
     {
         if (leader == null) return false;
         var toExit = Track.WrapS(Track.PitReleaseS - leader.TrackS);
-        var seconds = toExit / Math.Max(leader.Speed, 30);
-        return seconds > Physics.ScTooLateTime && (seconds < Physics.ScLeaveTime || toExit < Track.PitReleaseS - Track.PitEntryS);
+        // Far from the exit (a long pit exit road, as in Canada) its speed right now says little when it is in a slow corner.
+        var seconds = toExit / Math.Max(leader.Speed, toExit > 400 ? Track.Definition.RaceSpeed : 30);
+        var needed = SafetyCar.TimeToTrack;
+        return seconds > needed + Physics.ScTooLateMargin && (seconds < needed + Physics.ScLeaveMargin || toExit < Track.PitReleaseS - Track.PitEntryS);
     }
 
     private void ClearVscOrder()
@@ -2138,6 +2147,7 @@ public sealed class Race
             if (double.IsNaN(wall)) continue;
             var pen = side * car.Lateral + reachAlong - Math.Abs(wall);
             if (pen <= -0.3) continue;
+            if (pen > 2.5 && t.Definition.WallSections.Length > 0) continue; // came round the end of a wall: behind it, not in it
             var newContact = Time - car.LastWallContact > 0.5;
             car.LastWallContact = Time; // touching, or resting right against it
             if (pen <= 0) continue;

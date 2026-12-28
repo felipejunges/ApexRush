@@ -77,6 +77,9 @@ public sealed class Track
     /// <summary>Where the row of pit boxes begins: always on the main straight, even with an earlier pit entry.</summary>
     public double PitBoxesStartS { get; }
 
+    /// <summary>End of the working area on the main straight; the safety car parks here.</summary>
+    public double PitBoxesEndS { get; }
+
     public int PitBoxCount { get; }
 
     /// <summary>"LEFT" or "RIGHT" relative to the driving direction.</summary>
@@ -158,10 +161,13 @@ public sealed class Track
         var entryOnStraight = -Math.Min(140, straightBefore * 0.78);
         PitEntryS = def.PitEntryBefore > 0 ? -def.PitEntryBefore : entryOnStraight;
         PitBoxesStartS = entryOnStraight + PitTransition + 15;
-        PitExitS = Math.Min(160, straightAfter * 0.7);
+        var exitOnStraight = Math.Min(160, straightAfter * 0.7);
+        PitExitS = def.PitExitAfter > 0 ? def.PitExitAfter : exitOnStraight;
+        PitBoxesEndS = exitOnStraight - PitTransition;
         PitOffset = PitSign * (HalfWidth + 9);
         PitExitLineEndS = PitExitS + Math.Clamp(straightAfter - PitExitS, 40, 100);
-        PitBoxCount = Math.Max(1, (int)((PitLaneEndS - PitBoxesStartS - 15) / PitBoxSpacing));
+        PitBoxCount = Math.Max(1, (int)((PitBoxesEndS - PitBoxesStartS - 15) / PitBoxSpacing));
+        BuildPitShortcuts();
 
         if (def.HasBridge || def.HasLevelCrossing) FindCrossover(def.HasBridge);
 
@@ -185,7 +191,7 @@ public sealed class Track
         }
 
         FindBrakeBoards();
-        if (def.WallMargin > 0 || def.OuterWall) BuildWalls(def.WallMargin, def.OuterWall);
+        if (def.WallMargin > 0 || def.OuterWall || def.WallSections.Length > 0) BuildWalls(def.WallMargin, def.OuterWall);
         ComputeBounds();
         GenerateScenery();
     }
@@ -418,9 +424,9 @@ public sealed class Track
                     (side < 0 ? left : right)[i] = double.NaN;
                     continue;
                 }
-                var lat = side * (HalfWidth + margin);
+                var lat = side * (HalfWidth + (Definition.WallSections.Length > 0 ? SectionMargin(side, s) : margin)); // NaN: open
                 if (side == PitSign && s > PitEntryS - 6 && s < PitExitS + 6)
-                    lat = s > PitLaneStartS - 8 && s < PitLaneEndS + 8 ? side * PitWallOffset : double.NaN;
+                    lat = s > PitWallFromS && s < PitWallToS ? side * PitWallOffset : double.NaN;
                 if (!double.IsNaN(lat))
                 {
                     var p = Points[i] + Normals[i] * lat;
@@ -440,6 +446,104 @@ public sealed class Track
         }
     }
 
+    /// <summary>How far (m) beyond the edge the wall of <see cref="TrackDefinition.WallSections"/> stands here; NaN: no wall.</summary>
+    private double SectionMargin(int side, double s)
+    {
+        foreach (var (wallSide, points) in Definition.WallSections)
+        {
+            if (wallSide != side) continue;
+            var at = points[0].S + WrapS(s - points[0].S);
+            for (var k = 1; k < points.Length; k++)
+                if (at <= points[k].S)
+                    return points[k - 1].Margin + (points[k].Margin - points[k - 1].Margin) * (at - points[k - 1].S) / (points[k].S - points[k - 1].S);
+        }
+        return double.NaN;
+    }
+
+    /// <summary>The pit wall stands between the track and the pit lane from here (signed distance from the start line)...</summary>
+    public double PitWallFromS => Definition.PitShortcuts.Where(c => c.To < 0).Select(c => c.To).Append(PitLaneStartS - 8).Max();
+
+    /// <summary>...to here: only where the pit lane runs beside the straight, not where it goes its own way.</summary>
+    public double PitWallToS => Definition.PitShortcuts.Where(c => c.To >= 0).Select(c => c.From).Append(PitLaneEndS + 8).Min();
+
+    // ---- Pit road shortcuts: stretches where it has a path of its own (TrackDefinition.PitShortcuts). A place on it still has a lap
+    // distance (spread evenly along the path) and a lateral (PitOffset = its middle), so everything in the pit lane works as elsewhere.
+    private sealed record PitShortcut(double From, double To, Vec2[] Points);
+
+    private readonly List<PitShortcut> _pitShortcuts = new();
+
+    /// <summary>The pit road runs beside the track here, not on a path of its own.</summary>
+    public bool PitBesideTrack(double s) => ShortcutAt(SignedS(s)) == null;
+
+    private PitShortcut? ShortcutAt(double signed)
+    {
+        foreach (var c in _pitShortcuts)
+            if (signed > c.From && signed < c.To) return c;
+        return null;
+    }
+
+    private void BuildPitShortcuts()
+    {
+        foreach (var (from, to) in Definition.PitShortcuts)
+        {
+            Vec2 a = PointAt(from, PitRoadLateral(from, PitOffset)), b = PointAt(to, PitRoadLateral(to, PitOffset));
+            var reach = (b - a).Length;
+            Vec2 ta = TangentAt(from) * reach, tb = TangentAt(to) * reach;
+            var fine = new Vec2[401];
+            var along = new double[401];
+            for (var i = 0; i <= 400; i++)
+            {
+                double t = i / 400.0, t2 = t * t, t3 = t2 * t;
+                fine[i] = a * (2 * t3 - 3 * t2 + 1) + ta * (t3 - 2 * t2 + t) + b * (3 * t2 - 2 * t3) + tb * (t3 - t2);
+                if (i > 0) along[i] = along[i - 1] + (fine[i] - fine[i - 1]).Length;
+            }
+
+            var points = new Vec2[(int)(along[400] / 2) + 1]; // evenly spaced, about 2 m
+            for (int k = 0, j = 0; k < points.Length; k++)
+            {
+                var d = along[400] * k / (points.Length - 1);
+                while (j < 399 && along[j + 1] < d) j++;
+                points[k] = Vec2.Lerp(fine[j], fine[j + 1], Math.Clamp((d - along[j]) / Math.Max(1e-9, along[j + 1] - along[j]), 0, 1));
+            }
+
+            _pitShortcuts.Add(new PitShortcut(from, to, points));
+        }
+    }
+
+    /// <summary>Position on the pit road: like <see cref="PointAt"/>, but on its own path where it has one.</summary>
+    public Vec2 PitPointAt(double s, double lateral)
+    {
+        var signed = SignedS(s);
+        if (ShortcutAt(signed) is not { } c) return PointAt(s, lateral);
+        var at = (signed - c.From) / (c.To - c.From) * (c.Points.Length - 1);
+        var i = Math.Min((int)at, c.Points.Length - 2);
+        return Vec2.Lerp(c.Points[i], c.Points[i + 1], at - i) + PitTangentAt(s).Perp * (lateral - PitRoadLateral(signed, PitOffset));
+    }
+
+    /// <summary>Direction of the pit road.</summary>
+    public Vec2 PitTangentAt(double s)
+    {
+        var signed = SignedS(s);
+        if (ShortcutAt(signed) is not { } c) return TangentAt(s);
+        var i = (int)Math.Round((signed - c.From) / (c.To - c.From) * (c.Points.Length - 1));
+        return (c.Points[Math.Min(i + 1, c.Points.Length - 1)] - c.Points[Math.Max(i - 1, 0)]).Normalized();
+    }
+
+    /// <summary>Where a car in the pit lane is, on a stretch where the pit road has a path of its own; null anywhere else.</summary>
+    public (double S, double Lateral)? ProjectOnPitShortcut(Vec2 p, double s)
+    {
+        if (ShortcutAt(SignedS(s)) is not { } c) return null;
+        var best = 0;
+        for (var i = 1; i < c.Points.Length; i++)
+            if ((c.Points[i] - p).LengthSquared < (c.Points[best] - p).LengthSquared) best = i;
+        var dir = (c.Points[Math.Min(best + 1, c.Points.Length - 1)] - c.Points[Math.Max(best - 1, 0)]).Normalized();
+        var step = (c.Points[1] - c.Points[0]).Length;
+        var at = best + Vec2.Dot(p - c.Points[best], dir) / step;
+        if (at < 0 || at > c.Points.Length - 1) return null; // past the end: beside the track again
+        var signed = c.From + at / (c.Points.Length - 1) * (c.To - c.From);
+        return (WrapS(signed), PitRoadLateral(signed, PitOffset) + Vec2.Dot(p - c.Points[best], dir.Perp));
+    }
+
     /// <summary>Lateral offset of the pit wall between the track and the pit lane (magnitude).</summary>
     public double PitWallOffset => HalfWidth + 3.0; // face of the pit wall drawn at +3.6 (1.2 m thick)
 
@@ -454,7 +558,7 @@ public sealed class Track
     {
         var best = double.MaxValue;
         for (var s = PitEntryS; s <= PitExitS; s += 4)
-            best = Math.Min(best, (PointAt(s, PitRoadLateral(s, PitOffset)) - p).LengthSquared);
+            best = Math.Min(best, (PitPointAt(s, PitRoadLateral(s, PitOffset)) - p).LengthSquared);
         return Math.Sqrt(best);
     }
 
@@ -646,7 +750,8 @@ public sealed class Track
     public const double PitTurnInDepth = 2.5;
 
     /// <summary>On the asphalt of the pit road beside the entry gate (not off the track).</summary>
-    public bool OnPitEntryRoad(double s, double lateral) =>
+    public bool OnPitEntryRoad(double s, double lateral, Vec2 at) =>
+        !PitBesideTrack(s) ? InPitEntryGate(s) && ProjectOnPitShortcut(at, s) is { } road && Math.Abs(road.Lateral - PitRoadLateral(SignedS(road.S), PitOffset)) < 5 :
         InPitEntryGate(s) && lateral * PitSign > 0 && Math.Abs(lateral) < Math.Abs(PitRoadLateral(SignedS(s), PitOffset)) + 4;
 
     /// <summary>Is <paramref name="s"/> inside the DRS (main straight) zone?</summary>
