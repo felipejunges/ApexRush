@@ -39,6 +39,7 @@ Top-down racing game in Avalonia 11 / .NET 10 (CommunityToolkit.Mvvm). Not a git
 ## Build and test
 
 - Build: `dotnet build -v q 2>&1 | grep -E " error |Error\(s\)"`
+- Installers: `packaging/build-installers.sh [linux] [windows]` (same layout as the user's PassKeeper project) puts a .deb and an Inno Setup .exe (built in Docker) in `artifacts/`; the version is `<Version>` in the csproj. Never change `AppId` in `packaging/windows/ApexRush.iss`.
 - Headless regression: `dotnet run --no-build -- --sim` (`Models/Simulation.cs`). It races every track at every difficulty. Check that off-track stays at 0.0%, every car finishes, and lap times and passes look sane.
 - For a one-off experiment, copy `Simulation.cs` first. Insert an env-gated block at the top of `Run()`, then restore the file afterwards. Never leave test blocks in.
 - Rendering a frame offscreen works through a temporary hook in `Program.cs`: `BuildAvaloniaApp().SetupWithoutStarting()`, then `RenderTargetBitmap.Render(new RaceCanvas{Race=race})`. Restore `Program.cs` afterwards.

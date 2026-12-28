@@ -6,7 +6,7 @@
         mc:Ignorable="d" d:DesignWidth="1280" d:DesignHeight="800"
         x:Class="ApexRush.Views.MainWindow"
         x:DataType="vm:MainWindowViewModel"
-        Icon="/Assets/avalonia-logo.ico"
+        Icon="/Assets/ApexRush.ico"
         Width="1280" Height="800" MinWidth="1000" MinHeight="680"
         WindowStartupLocation="CenterScreen"
         Title="Apex Rush">

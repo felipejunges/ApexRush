@@ -6,6 +6,7 @@
         <Nullable>enable</Nullable>
         <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
         <ApplicationManifest>app.manifest</ApplicationManifest>
+        <ApplicationIcon>Assets\ApexRush.ico</ApplicationIcon>
         <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     </PropertyGroup>
 
@@ -28,5 +29,7 @@
         <PackageReference Include="Silk.NET.OpenAL" Version="2.23.0" />
         <PackageReference Include="Silk.NET.OpenAL.Soft.Native" Version="1.23.1" />
         <PackageReference Include="Tmds.DBus.Generator" Version="0.95.3" />
+        <!-- Avalonia pulls in 0.21.2, which has a known vulnerability (GHSA-xrw6-gwf8-vvr9). -->
+        <PackageReference Include="Tmds.DBus.Protocol" Version="0.21.3" />
     </ItemGroup>
 </Project>

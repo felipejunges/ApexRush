@@ -65,6 +65,33 @@ Map data © OpenStreetMap contributors, under the ODbL.
 | F1 | Keyboard guide |
 | Esc | Pause (Q quits, R restarts) |
 
+## Installation
+
+There are two ways to play: build an installer, or run the game from the source code (see below). You need the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) for either one. The computer where you install the game does not need .NET.
+
+### Linux (Debian, Ubuntu, Mint and similar, x64)
+
+```bash
+packaging/build-installers.sh linux
+sudo apt install ./artifacts/ApexRush-0.0.1-linux-amd64.deb
+```
+
+Then open **Apex Rush** from the applications menu, or run `apexrush` in a terminal. To uninstall: `sudo apt remove apexrush`.
+
+### Windows (10/11, x64)
+
+The installer is built by a Bash script that runs Inno Setup in [Docker](https://docs.docker.com/get-docker/). You can build it on Linux and copy the result to the Windows computer:
+
+```bash
+packaging/build-installers.sh windows
+```
+
+Run `artifacts/ApexRush-0.0.1-win-x64-setup.exe` on Windows and follow the steps. The installer is not code-signed, so Windows may show a SmartScreen warning. To uninstall, use **Settings > Apps**.
+
+To build both at once, run the script with no arguments. The version comes from `<Version>` in `ApexRush.csproj`.
+
+Uninstalling does not delete your lap records, ghosts and settings: they are in `~/.config/ApexRush/` on Linux and `%APPDATA%\ApexRush\` on Windows.
+
 ## Building and running
 
 You need the [.NET 10 SDK](https://dotnet.microsoft.com/).

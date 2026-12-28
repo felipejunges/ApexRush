@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Apex Rush
+Comment=Top-down racing with pit stops, weather and a safety car
+Exec=apexrush
+Icon=apexrush
+Terminal=false
+StartupWMClass=ApexRush
+Categories=Game;SportsGame;
+Keywords=racing;race;cars;formula;game;
