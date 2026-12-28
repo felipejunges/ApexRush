@@ -6,7 +6,7 @@ block in a copy of Simulation.cs. pit_side, pit_from, pit_to: left out there (th
 import json, math, sys
 barriers, ways, traced, points = sys.argv[1:5]; scale = float(sys.argv[5]); pit_side = int(sys.argv[6]); pit_from, pit_to = map(float, sys.argv[7:9])
 HALF = 5.2 * scale       # half the width of the real track: the wall keeps its real distance from the edge
-MINM, MAXM = 2.5, 9      # nearest wall (as in Monaco); further away than this there is none
+MINM, MAXM = 2.5, 9      # nearest wall (as in Monaco); further away than this there is none (set a wide run-off by hand, as at the Canada hairpin)
 KINDS = ('jersey_barrier', 'guard_rail', 'wall', 'retaining_wall', 'fence', 'yes')
 W = [e for e in json.load(open(ways))['elements'] if e['type'] == 'way']
 lat0 = sum(g['lat'] for w in W for g in w['geometry']) / sum(len(w['geometry']) for w in W); c = math.cos(math.radians(lat0))

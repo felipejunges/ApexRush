@@ -53,6 +53,12 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// </summary>
     public (int Side, (double S, double Margin)[] Points)[] WallSections { get; init; } = [];
 
+    /// <summary>
+    /// Asphalt run-off beside the track: the side (-1 left, +1 right) and points along it (metres from the start line, width in metres
+    /// beyond the edge). A car there is not off the track: it keeps its grip and speed.
+    /// </summary>
+    public (int Side, (double S, double Width)[] Points)[] RunOffs { get; init; } = [];
+
     /// <summary>Which side of the main straight the pit lane is placed (+1 / -1).</summary>
     public int PitSide { get; init; } = -1;
 
@@ -398,15 +404,17 @@ public static class TrackLibrary
             Scenery = SceneryKind.Trees, FuelBurn = 0.72, RaceSpeed = 44, PitSide = -1,
             // As on the real circuit: straight on at the final chicane, past the inside of turn 1 and out after the turn 2 hairpin.
             PitEntryBefore = 192, PitExitAfter = 510, PitShortcuts = [(-192, -105), (215, 412)],
+            // The outside of the hairpin: a wide asphalt area, the wall far behind it.
+            RunOffs = [(-1, [(-1026, 0), (-1008, 5), (-990, 15), (-976, 20.5), (-968, 23.5), (-957, 25.5), (-952, 19), (-946, 11.5), (-940, 5.5), (-932, 2.8), (-920, 0)])],
             // The real barriers (OpenStreetMap, tools/tracks/walls.py); open at turns 1 and 2, the hairpin and in the run-offs.
             WallSections =
             [
                 (-1, [(-1304, 10.5), (-1280, 2.5), (-1024, 2.5)]),
-                (-1, [(-994, 11.4), (-970, 3.4), (-952, 6.4), (-944, 6.4), (-936, 4), (-920, 2.5), (-742, 2.5), (-740, 6.7), (-732, 6.7), (-704, 2.5), (-200, 2.5)]),
+                (-1, [(-976, 21), (-968, 24), (-957, 26), (-952, 19.5), (-946, 12), (-940, 6), (-932, 3.3), (-920, 2.5), (-742, 2.5), (-740, 6.7), (-732, 6.7), (-704, 2.5), (-200, 2.5)]),
                 (-1, [(536, 11.1), (560, 3.1), (702, 2.5), (706, 4.4), (710, 8.5), (752, 8.8), (772, 2.5), (1004, 2.5), (1006, 4), (1056, 2.7)]),
                 (-1, [(1158, 14.4), (1182, 6.4), (1204, 2.5), (1654, 2.5), (1666, 4.6)]),
                 (1, [(-1482, 12.1), (-1458, 4.1), (-1424, 2.5), (-1386, 2.5)]),
-                (1, [(-1352, 6.4), (-1330, 4.7), (-1324, 6.4), (-1316, 6.4), (-1302, 2.5), (-972, 2.5), (-944, 7.5), (-888, 3.5), (-842, 3.8), (-828, 2.8), (-652, 2.5), (-642, 4.6), (-578, 2.6), (-500, 3), (-498, 5.3), (-490, 5.3), (-468, 2.5), (-180, 2.5), (-172, 4.5), (-152, 4.7), (-120, 3.7), (-114, 2.5), (40, 2.5), (168, 3), (188, 3.9), (222, 7.9)]),
+                (1, [(-1352, 6.4), (-1330, 4.7), (-1324, 6.4), (-1316, 6.4), (-1302, 2.5), (-948, 2.5), (-922, 6), (-888, 3.5), (-842, 3.8), (-828, 2.8), (-652, 2.5), (-642, 4.6), (-578, 2.6), (-500, 3), (-498, 5.3), (-490, 5.3), (-468, 2.5), (-180, 2.5), (-172, 4.5), (-152, 4.7), (-120, 3.7), (-114, 2.5), (40, 2.5), (168, 3), (188, 3.9), (222, 7.9)]),
                 (1, [(270, 15.8), (294, 7.8), (328, 5.8), (352, 6)]),
                 (1, [(438, 10.5), (462, 2.5), (562, 2.5), (564, 4.1), (604, 4.8), (704, 2.5), (742, 2.5), (756, 3.8), (766, 2.5), (1066, 2.5)])
             ]

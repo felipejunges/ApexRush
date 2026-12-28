@@ -61,6 +61,9 @@ public sealed class TrackVisual
     /// <summary>Centre line of each sector (<see cref="Track.SectorAt"/>), for the minimap.</summary>
     public Geometry[] SectorLines { get; }
 
+    private readonly RibbonMesh _runOffArea = new();
+    private static readonly Color RunOffAreaColor = Color.FromRgb(92, 93, 100); // a little lighter than the track
+
     public TrackVisual(Track track)
     {
         _track = track;
@@ -86,6 +89,19 @@ public sealed class TrackVisual
             var sections = Math.Min(PieceLength, track.Count - from) + 1;
             foreach (var (mesh, half) in new[] { (_verge, w / 2 + 4.5), (_runOff, w / 2 + Physics.RunOffWidth), (_edge, w / 2 + 0.5), (_asphalt, w / 2) })
                 mesh.Add(Strip(from, sections, -half, half));
+        }
+
+        // Asphalt run-off areas, under the white line and the kerbs.
+        foreach (var (side, points) in track.Definition.RunOffs)
+        {
+            var strip = new List<(Vec2, Vec2)>();
+            for (var at = points[0].S; at <= points[^1].S; at += Track.Spacing)
+            {
+                Vec2 inner = track.PointAt(at, side * (track.HalfWidth - 1)), outer = track.PointAt(at, side * (track.HalfWidth + track.RunOffWidth(side, at)));
+                strip.Add(side < 0 ? (outer, inner) : (inner, outer));
+            }
+
+            _runOffArea.Add(strip.ToArray());
         }
 
         // Kerbs on both edges wherever the track bends: red stripes on a white strip.
@@ -294,7 +310,7 @@ public sealed class TrackVisual
     public void DrawTrack(DrawingContext ctx, Rect view, int playerBox)
     {
         var tr = _track;
-        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_verge, _vergeColor).Add(_runOff, RunOffColor) // under the pit road, so its junctions stay clean
+        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_verge, _vergeColor).Add(_runOff, RunOffColor).Add(_runOffArea, RunOffAreaColor) // under the pit road, so its junctions stay clean
             .Add(_pitEdge, Colors.White).Add(_pitRoad, Wet(PitLaneColor)));
         ctx.DrawGeometry(null, _markPen, _pitBoxes);
         ctx.DrawGeometry(null, _pitWallPen, _pitWall);

@@ -1154,7 +1154,7 @@ public sealed class Car
         if (InPitLane || EngineStopped || LostControl) Reverse = false;
         if (InPitLane) ReverseSpeed = 0;
 
-        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral, Position) && !track.OnPitExitRoad(TrackS, Lateral);
+        OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral, Position) && !track.OnPitExitRoad(TrackS, Lateral) && !track.OnRunOff(TrackS, Lateral);
         var massFactor = 1 + 0.12 * Fuel;
         var maxLat = MaxLateral(OffTrack);
 

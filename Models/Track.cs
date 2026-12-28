@@ -317,6 +317,7 @@ public sealed class Track
             var size = 3 + rnd.NextDouble() * 6;
             if (DistanceToCentre(p) < HalfWidth + 14 + size) continue;
             if (DistanceToPitLane(p) < 14 + size) continue;
+            if (NearRunOff(p, 6 + size)) continue;
             Scenery.Add(new SceneryItem(p, size, rnd.NextDouble() * Math.PI));
         }
     }
@@ -447,15 +448,25 @@ public sealed class Track
     }
 
     /// <summary>How far (m) beyond the edge the wall of <see cref="TrackDefinition.WallSections"/> stands here; NaN: no wall.</summary>
-    private double SectionMargin(int side, double s)
+    private double SectionMargin(int side, double s) => Along(Definition.WallSections, side, s);
+
+    /// <summary>Width (m) of the asphalt run-off beyond the edge of the track; 0: none.</summary>
+    public double RunOffWidth(int side, double s) => Along(Definition.RunOffs, side, s) is var w && double.IsNaN(w) ? 0 : w;
+
+    /// <summary>On an asphalt run-off (<see cref="TrackDefinition.RunOffs"/>).</summary>
+    public bool OnRunOff(double s, double lateral) =>
+        Definition.RunOffs.Length > 0 && RunOffWidth(Math.Sign(lateral), s) is > 0 and var width && Math.Abs(lateral) < HalfWidth + width + 1;
+
+    /// <summary>The value at <paramref name="s"/> of a line of points beside the track, straight in between; NaN where there is none.</summary>
+    private double Along((int Side, (double S, double Value)[] Points)[] lines, int side, double s)
     {
-        foreach (var (wallSide, points) in Definition.WallSections)
+        foreach (var (wallSide, points) in lines)
         {
             if (wallSide != side) continue;
             var at = points[0].S + WrapS(s - points[0].S);
             for (var k = 1; k < points.Length; k++)
                 if (at <= points[k].S)
-                    return points[k - 1].Margin + (points[k].Margin - points[k - 1].Margin) * (at - points[k - 1].S) / (points[k].S - points[k - 1].S);
+                    return points[k - 1].Value + (points[k].Value - points[k - 1].Value) * (at - points[k - 1].S) / (points[k].S - points[k - 1].S);
         }
         return double.NaN;
     }
@@ -552,6 +563,15 @@ public sealed class Track
         var best = double.MaxValue;
         for (var i = 0; i < Count; i += 2) best = Math.Min(best, (Points[i] - p).LengthSquared);
         return Math.Sqrt(best);
+    }
+
+    private bool NearRunOff(Vec2 p, double distance)
+    {
+        foreach (var (side, points) in Definition.RunOffs)
+            for (var s = points[0].S; s <= points[^1].S; s += 2)
+            for (var w = 0.0; w <= RunOffWidth(side, s); w += 4)
+                if ((PointAt(s, side * (HalfWidth + w)) - p).Length < distance) return true;
+        return false;
     }
 
     private double DistanceToPitLane(Vec2 p)
