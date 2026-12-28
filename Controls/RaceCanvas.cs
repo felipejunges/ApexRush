@@ -218,6 +218,9 @@ public sealed class RaceCanvas : Control
             case Key.OemPeriod:
                 _race.ChangeNextFuel(1);
                 break;
+            case var _ when e.KeySymbol == "/" || e.Key is Key.OemQuestion or Key.AbntC1 or Key.Divide: // where / is depends on the keyboard (ABNT2: AbntC1)
+                _race.AutoNextFuel();
+                break;
             case Key.G when !repeat:
                 _race.RequestPlayerTow();
                 break;
@@ -325,7 +328,7 @@ public sealed class RaceCanvas : Control
         {
             DrawGrassGrid(ctx, view);
             _visual.DrawTrack(ctx, view, _race.PlayerPitBox);
-            if (_race.Player.PitRequested && !_race.Player.InPitLane && _race.Track.DistanceToPitEntry(_race.Player.TrackS) < 450)
+            if ((_race.Player.PitRequested || _race.DriveThroughDue(_race.Player)) && !_race.Player.InPitLane && _race.Track.DistanceToPitEntry(_race.Player.TrackS) < 450)
                 _visual.DrawPitEntryHint(ctx, _race.Time);
             DrawBrakeBoards(ctx, view);
             if (_showCornerHints) DrawCornerHintWorld(ctx);
@@ -1124,6 +1127,7 @@ public sealed class RaceCanvas : Control
             else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
+            else if (c.DriveThroughs > 0) Text(ctx, "PEN", x + 184, y, 11, Hud.Red, true); // drive-through to serve
             else if (c.DrsOpen) Text(ctx, "DRS", x + 184, y, 11, Hud.Cyan, true);
             var close = Math.Abs(race.TimeGap(c, race.Player)) <= Race.DrsGapSeconds; // within DRS range of the player: highlight (also with the gaps to the leader)
             var gap = _gapsToLeader && i == 0 ? "Leader" : race.TimeGapText(c, _gapsToLeader ? race.Standings[0] : race.Player);
@@ -1200,9 +1204,9 @@ public sealed class RaceCanvas : Control
         for (var i = 0; i < Physics.KersMaxMode; i++)
             ctx.FillRectangle(i < p.KersMode ? Hud.Orange : Hud.BarBg, new Rect(178 + i * 12, y + 3, 9, 10), 2);
         var (kersText, kersBrush) = p.KersDeploying ? ("DEPLOY", Hud.Orange)
-            : p.KersVscCharge ? p.KersBattery < 1 ? ("VSC CHARGE", Hud.Green) : ("FULL", Hud.Green)
             : p.KersCoastHarvesting ? ("AUTO CHG", Hud.Green)
             : p.KersCharging ? ("CHARGE", Hud.Green)
+            : p.KersBlocked ? ("VSC LIMIT", Hud.Grey)
             : p.KersMode == 0 ? ("SAVING", Hud.Grey)
             : p.KersBattery <= 0 ? ("EMPTY", Hud.Red)
             : ("READY", Hud.Grey);
@@ -1271,6 +1275,7 @@ public sealed class RaceCanvas : Control
             PitPhase.Service when p.PitReleaseRequested => "RELEASED - go!",
             PitPhase.Service when p.PitServiceDone => "READY - [P] to leave the box",
             PitPhase.Service => $"FUELLING {p.Fuel * Physics.TankLiters:0} L - [P] release",
+            PitPhase.DriveThrough => "DRIVE-THROUGH PENALTY - limiter on",
             PitPhase.ToExit => "PIT EXIT - limiter on",
             PitPhase.TowPenalty => $"TOW PENALTY {Math.Max(0, p.TowPenaltyTime - p.PitTimer):0.0}s",
             PitPhase.Garage when p.Finished => "IN THE GARAGE - session over",
@@ -1287,16 +1292,16 @@ public sealed class RaceCanvas : Control
             p.KeepTyres ? Hud.Orange : CompoundBrush(p.NextCompound), true);
         Text(ctx, $"stops {p.PitStops}", 290, y, 11, Hud.Grey, false, TextAlign.Right);
 
-        // Fuel for the next stop, and the laps the car can do with it. Laps come from the average of the last clean laps
-        // (white), or the track's typical burn until one is measured (grey).
+        // Fuel the crew will add at the next stop: the amount asked for, even if it will not all fit.
+        // Laps left with the fuel on board come from the average of the last clean laps (white), or the track's typical
+        // burn until one is measured (grey).
         y += 20;
         var plan = race.PlayerFuelPlan();
         var perLap = race.ExpectedFuelPerLap(p);
         var lapsBrush = Race.FuelPerLap(p) != null ? Hud.White : Hud.Grey;
-        Text(ctx, "Next fuel [< >]:", 24, y, 12, Hud.Grey);
-        Text(ctx, plan.AddsFuel ? $"to {plan.Target * Physics.TankLiters:0} L{(plan.Auto ? " auto" : "")}" : plan.Auto ? "NONE auto" : "NONE", 130, y, 12,
+        Text(ctx, "Fuel [< > /]:", 24, y, 12, Hud.Grey);
+        Text(ctx, plan.Add > 0.001 ? $"add {Math.Ceiling(plan.Add * Physics.TankLiters - 1e-6):0} L{(plan.Auto ? " auto" : "")}" : plan.Auto ? "NONE auto" : "NONE", 130, y, 12,
             plan.Enough ? Hud.Green : Hud.Yellow, true);
-        Text(ctx, $"~{plan.Target / perLap:0.0} laps", 290, y, 11, lapsBrush, false, TextAlign.Right);
         y += 20;
         var need = race.FuelNeededToFinish(p); // NaN in practice / qualifying; shown: only what is missing in the tank, rounded up
         Text(ctx, "To finish:", 24, y, 12, Hud.Grey);
@@ -1396,7 +1401,7 @@ public sealed class RaceCanvas : Control
             var (stage, seconds, _) = forecast[i];
             var minutes = Math.Ceiling(seconds / 60);
             WeatherIcon.Draw(ctx, stage, IconAt(i + 1));
-            Label(i + 1, seconds < 60 ? $"{Math.Ceiling(seconds):0} s" : minutes < 100 ? $"{minutes:0} min" : $"{minutes:0}m", Hud.Grey);
+            Label(i + 1, seconds < 60 ? "<1m" : minutes < 100 ? $"{minutes:0} min" : $"{minutes:0}m", Hud.Grey);
         }
 
         var wet = weather.Wetness;
@@ -1516,7 +1521,7 @@ public sealed class RaceCanvas : Control
             DrawDrsBanner(ctx, w);
 
         // Pit entry reminder
-        if (race.State == RaceState.Running && p.PitRequested && !p.InPitLane && !p.Finished)
+        if (race.State == RaceState.Running && (p.PitRequested || race.DriveThroughDue(p)) && !p.InPitLane && !p.Finished)
         {
             var t = race.Track;
             var d = t.DistanceToPitEntry(p.TrackS);
@@ -1536,6 +1541,10 @@ public sealed class RaceCanvas : Control
             else if (p.EngineStopped) warn = "OUT OF FUEL - engine stopped! G = tow";
             else if (p.HasLostWheel) warn = race.TowPaysOff(p) ? "WHEEL LOST - stop and press G: the tow is quicker!" : "WHEEL LOST - limp to the pits!";
             else if (p.Fuel < 0.06 * p.ConsumptionRate) warn = "LOW FUEL - box this lap!";
+            else if (p.DriveThroughs > 0)
+                warn = race.DriveThroughDue(p) ? p.PitRequested ? "DRIVE-THROUGH PENALTY - a pit stop does not count [P to cancel it]" : "DRIVE-THROUGH PENALTY - drive through the pits"
+                    : race.VscActive ? "DRIVE-THROUGH PENALTY - wait for the green flag"
+                    : $"PENALTY NOT SERVED - +{p.DriveThroughs * Physics.UnservedPenaltyTime:0}s at the finish";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
             if (warn != null && (int)(race.Time * 2) % 2 == 0)
@@ -1571,12 +1580,12 @@ public sealed class RaceCanvas : Control
         Text(ctx, race.VscEnding ? "VSC ENDING" : "VIRTUAL SAFETY CAR", w / 2, y + 4, 28, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
         var limit = $"{Physics.VscSpeed * 3.6:0} km/h";
         var rule = !race.VscOrdering ? $"limit {limit} - no overtaking"
+            : race.VscGiveBackTo(race.Player) is { } owed ? $"let {owed.Name} past in {Math.Ceiling(race.VscGiveBackTimeLeft(race.Player)):0}s or get a penalty"
             : race.VscLimited(race.Player) ? $"track clear - you lead: limit {limit}"
             : race.VscWavedBy(race.Player) ? "waved by - pass the queue and the leader to get a lap back"
             : race.VscCarToFollow(race.Player) is not { } follow ? "track clear - close up in order, no overtaking"
-            : race.VscGiveBackTo(race.Player) is { } owed && owed != follow ? $"let {owed.Name} past - your place is behind {follow.Name}"
             : $"your place is behind {follow.Name} - no overtaking";
-        Text(ctx, $"{rule} - KERS charging", w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
+        Text(ctx, rule, w / 2, y + 38, 13, on ? Hud.Black : Hud.Yellow, true, TextAlign.Center);
     }
 
     private void DrawPitService(DrawingContext ctx, double w)
@@ -1634,7 +1643,7 @@ public sealed class RaceCanvas : Control
         else
             (status, brush) = ("[P] stop fuelling & go", Hud.White);
         Text(ctx, status, w / 2, y + 62, 15, brush, true, TextAlign.Center);
-        Text(ctx, $"< > change the fuel · full tank {Physics.FullRefuelTime:0}s · tyres {Physics.TyreChangeTime:0}s · repairs up to {Physics.FullRepairTime:0}s (at the same time)", w / 2, y + 86, 11, Hud.Grey,
+        Text(ctx, $"< > change the fuel, / what you need · full tank {Physics.FullRefuelTime:0}s · tyres {Physics.TyreChangeTime:0}s · repairs up to {Physics.FullRepairTime:0}s (at the same time)", w / 2, y + 86, 11, Hud.Grey,
             false, TextAlign.Center);
     }
 
@@ -1729,7 +1738,7 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{r + 1}", x + cols[0] * f, ry, 15, Hud.White, true);
             Text(ctx, c.Name, x + cols[1] * f, ry, 15, Hud.White, c.IsPlayer);
             Text(ctx, $"{race.ClassifiedLaps(c)}", x + cols[2] * f, ry, 15, Hud.White);
-            Text(ctx, c.Finished ? race.GapText(c) : "running...", x + cols[3] * f, ry, 15, c.Finished ? Hud.White : Hud.Grey);
+            Text(ctx, c.Finished ? race.GapText(c) + (c.TimePenalty > 0 ? $" (P+{c.TimePenalty:0})" : "") : "running...", x + cols[3] * f, ry, 15, c.Finished ? Hud.White : Hud.Grey);
             Text(ctx, MathUtil.FormatTime(c.BestLap), x + cols[4] * f, ry, 15, c.BestLap == best ? Hud.Purple : Hud.White);
             Text(ctx, $"{c.PitStops}", x + cols[5] * f, ry, 15, Hud.White);
             Text(ctx, CompoundLetter(c.Compound), x + cols[6] * f, ry, 15, CompoundBrush(c.Compound), true);

@@ -40,6 +40,9 @@ public enum PitPhase
     /// <summary>Towed to the box after getting stuck with another car: held there for the tow penalty.</summary>
     TowPenalty,
 
+    /// <summary>Serving a drive-through penalty: down the pit lane at the limiter, without stopping.</summary>
+    DriveThrough,
+
     /// <summary>Parked in the garage during practice / qualifying, waiting to go out.</summary>
     Garage
 }
@@ -125,9 +128,6 @@ public static class Physics
 
     /// <summary>Auto charge, off the throttle: battery fraction recovered per second (at speed), on top of the brake charge.</summary>
     public const double KersCoastChargeRate = 0.12;
-
-    /// <summary>Virtual safety car: battery fraction recovered per second whatever the driver does (empty to full in 8 s, well within <see cref="VscMinTime"/>).</summary>
-    public const double KersVscChargeRate = 0.125;
 
     /// <summary>Extra deceleration (m/s²) from the generator while auto charging off the throttle.</summary>
     public const double KersCoastDecel = 5;
@@ -268,6 +268,12 @@ public static class Physics
 
     /// <summary>A car that gained a place under the VSC slows to this (m/s) and moves aside to give it back.</summary>
     public const double VscGiveBackSpeed = 20;
+
+    /// <summary>A place gained under the VSC must be given back within this long (s) once the track is clear, or the car gets a drive-through penalty.</summary>
+    public const double VscGiveBackTime = 15;
+
+    /// <summary>Added to the finishing time (s) for each drive-through penalty not served by the chequered flag: more than the drive-through costs.</summary>
+    public const double UnservedPenaltyTime = 20;
 
     /// <summary>The danger must be gone for this long (s) before the VSC starts putting the field back in order.</summary>
     public const double VscClearTime = 1.5;
@@ -843,8 +849,8 @@ public sealed class Car
     /// </summary>
     public bool AutoCharge { get; set; } = true;
 
-    /// <summary>The virtual safety car is out: the battery charges by itself up to full and is not used. Set by the race each step.</summary>
-    public bool KersVscCharge { get; set; }
+    /// <summary>Held to the virtual safety car's speed limit: KERS gives no power (it charges as usual). Set by the race each step.</summary>
+    public bool KersBlocked { get; set; }
 
     /// <summary>Auto charge is harvesting right now (off the throttle, coasting or braking).</summary>
     public bool KersCoastHarvesting { get; private set; }
@@ -888,8 +894,8 @@ public sealed class Car
     /// <summary>The player wants to keep the tyres at the next stop.</summary>
     public bool KeepTyres { get; set; }
 
-    /// <summary>Tank level (fraction) the player wants after the next stop; null: automatic, enough to finish.</summary>
-    public double? NextFuelTarget { get; set; }
+    /// <summary>Fuel (tank fraction) the player wants to add at the next stop, whether it will fit or not: what does not fit is left out at the stop. Null: automatic, enough to finish.</summary>
+    public double? NextFuelAdd { get; set; }
     public double PitTimer { get; set; }
     public double PitDuration { get; set; }
     /// <summary>Above 0: nothing collides with the car. Only finished cars (cool-down lap) are ghosts.</summary>
@@ -915,6 +921,15 @@ public sealed class Car
 
     public double StrandedAt { get; set; }
     public int PitStops { get; set; }
+
+    /// <summary>Drive-through penalties still to serve (<see cref="Race.DriveThroughDue"/>).</summary>
+    public int DriveThroughs { get; set; }
+
+    /// <summary>Computer driver: takes the pit entry this time to serve the penalty.</summary>
+    public bool DriveThroughPlanned { get; set; }
+
+    /// <summary>Seconds added to the finishing time for penalties that were not served (included in <see cref="FinishTime"/>).</summary>
+    public double TimePenalty { get; set; }
 
     /// <summary>The driver called the tow (stuck, too damaged or out of fuel): it takes the car to its box.</summary>
     public bool TowRequested { get; set; }
@@ -1145,7 +1160,7 @@ public sealed class Car
 
         // KERS: deploy while the engine is pulling, recharge under braking.
         var kersShare = (double)KersMode / Physics.KersMaxMode;
-        KersDeploying = !KersVscCharge && kersShare > 0 && KersBattery > 0 && throttle > 0.5 && Speed < top && !InPitLane && !Finished;
+        KersDeploying = !KersBlocked && kersShare > 0 && KersBattery > 0 && throttle > 0.5 && Speed < top && !InPitLane && !Finished;
         KersCharging = brake > 0 && Speed > 5 && KersBattery < 1;
         // Auto charge: off the throttle, the generator recharges the battery (and slows the car when coasting).
         // Under braking it keeps harvesting on top of the brake charge; its extra drag only applies when coasting
@@ -1159,11 +1174,6 @@ public sealed class Car
         }
         if (KersDeploying) KersBattery = Math.Max(0, KersBattery - kersShare / Physics.KersFullDeployTime * dt);
         if (KersCharging) KersBattery = Math.Min(1, KersBattery + Physics.KersChargeRate * brake * Math.Min(1, Speed / 30) * dt);
-        if (KersVscCharge && KersBattery < 1)
-        {
-            KersBattery = Math.Min(1, KersBattery + Physics.KersVscChargeRate * dt);
-            KersCharging = true;
-        }
         var kers = KersDeploying ? 1 + Physics.KersPowerBoost * kersShare : 1;
 
         var dbg = Dbg;

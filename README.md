@@ -26,7 +26,7 @@ Type your driver name, pick a track, pick a difficulty, and race. A session shou
 - **Ghost car:** race a see-through copy of your fastest lap, with the live gap to it: the best of all times or of this session only. The menu sets it for practice and qualifying.
 - **Rivalries:** drivers remember who hit them, and attack and defend harder against that car.
 - **Team radio:** your engineer talks to you about the best moment to refuel, gaps, cars nearby, fuel use, tyres and angry rivals. Choose how much: only necessary, normal or everything. The voice is made offline with Flite or eSpeak NG when one of them is installed (on Debian / Ubuntu: `libflite1` or `libespeak-ng1`); otherwise the radio is text only.
-- **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order (you are told which car to be behind), and the green flag follows. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The VSC stays out 10 seconds more after the last of them has passed the leader. It does not wait for cars that went to the pits. The menu sets how easily it comes out: normal, less or none.
+- **Virtual Safety Car:** when a car is stranded against a wall, the VSC holds the whole field to 130 km/h in single file, with no change of places, until the danger is gone. Then only the leader is held to 130 km/h while the others close up behind it in the original order (you are told which car to be behind), and the green flag follows. If you gained a place, give it back within 15 seconds or you get a drive-through penalty: once the green flag is out, drive through the pit lane without requesting a stop (a pit stop does not count). A penalty not served by the finish adds 20 seconds to your time. The computer drivers follow the same rule. Lapped cars are waved by meanwhile: they may overtake the queue and the leader to get one lap back, then join the back of the queue. The VSC stays out 10 seconds more after the last of them has passed the leader. It does not wait for cars that went to the pits. The menu sets how easily it comes out: normal, less or none.
 - **Reverse gear:** nobody puts a stuck car back on the track. Press the brake once the car stands still to reverse out. The computer drivers do the same.
 - **Tow:** stuck, too damaged or out of fuel? Stop and press G. After 6 seconds your car is moved to your pit box, where it waits 1.5 times as long as the drive there would have taken. Then your crew takes over. With a wheel missing this is usually quicker than limping back. Each further tow of the same car in a session takes longer: 1.75 times the drive, then 2 times, and so on.
 
@@ -48,7 +48,8 @@ Map data © OpenStreetMap contributors, under the ODbL.
 | A / Z | Shift up / down (manual gearbox) |
 | P | Request a pit stop (the crew is ready 10 seconds later) |
 | T | Tyres for the next stop: hard, soft, intermediate, wet or none |
-| < / > | Less / more fuel at the next stop (automatic until you change it) |
+| < / > | Less / more fuel to add at the next stop, 0 to 100 L in steps of 5 (automatic until you change it); what does not fit in the tank is left out |
+| / | Fuel for the next stop back to automatic: just enough to finish |
 | 9 / 0 | Better / worse weather ("God mode" track conditions only) |
 | H | Corner hints on / off |
 | Y | Tyre heat and wear at this moment: none, window (by cause) and bar below the car (total heat), only the window, only the bar |

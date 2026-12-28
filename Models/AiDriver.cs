@@ -240,7 +240,7 @@ public sealed class AiDriver
         var s = track.SignedS(car.TrackS);
         if (s < track.PitExitLineStartS - 160 || s > track.PitExitLineEndS) return false;
         foreach (var o in cars)
-            if (o != car && (o.OnPitExit || o.Pit == PitPhase.ToExit && track.SignedS(o.TrackS) > track.PitLaneEndS - 30) &&
+            if (o != car && (o.OnPitExit || o.Pit is PitPhase.ToExit or PitPhase.DriveThrough && track.SignedS(o.TrackS) > track.PitLaneEndS - 30) &&
                 track.SignedDelta(o.TrackS, car.TrackS) is > -10 and < 160) return true;
         return false;
     }
@@ -385,7 +385,7 @@ public sealed class AiDriver
         if (chase < Physics.GrudgeRival || car.Finished) chase = 0;
         followRoom -= 2.5 * chase;
         // ...and on a straight, move across in front of it when it comes from behind.
-        if (!vscOn && !car.Finished && !car.PitRequested && !car.HasLostWheel && (ahead == null || aheadGap > overtakeGap) && race.OnStraight(car))
+        if (!vscOn && !car.Finished && !car.PitRequested && !car.DriveThroughPlanned && !car.HasLostWheel && (ahead == null || aheadGap > overtakeGap) && race.OnStraight(car))
         {
             foreach (var other in cars)
             {
@@ -498,7 +498,7 @@ public sealed class AiDriver
 
         // Moving over for the pit entry: wait (and drop back) while a car alongside is in the way,
         // instead of squeezing it into the wall.
-        var pitApproach = car.PitRequested && track.DistanceToPitEntry(car.TrackS) < 300;
+        var pitApproach = (car.PitRequested || car.DriveThroughPlanned) && track.DistanceToPitEntry(car.TrackS) < 300;
         var pitBlocked = false;
         if (pitApproach)
         {
@@ -664,8 +664,8 @@ public sealed class AiDriver
         // --- DRS ---
         car.DrsRequested = car.DrsAllowed && !yielding && !slowLap;
 
-        // --- KERS: go all-in when attacking (down to an empty battery), otherwise manage the battery ---
-        var attacking = ahead != null && aheadGap / Math.Max(v, 20) < 1.0;
+        // --- KERS: go all-in when attacking (down to an empty battery), otherwise (and in the VSC queue) manage the battery ---
+        var attacking = !vscOn && ahead != null && aheadGap / Math.Max(v, 20) < 1.0;
         car.KersMode = slowLap ? 0
             : attacking && car.KersBattery > 0 ? 3
             : car.KersBattery > 0.6 ? 2
@@ -680,6 +680,13 @@ public sealed class AiDriver
             // Wrong tyres for the weather: change them, but not before there is a lap time on the board.
             var otherTyres = !double.IsNaN(car.BestLap) && race.WrongTyres(car, WeatherPatience);
             if (range < toEntry + 1.2 * track.Length || car.Damage > 0.3 || otherTyres) car.PitRequested = true;
+        }
+
+        // --- Drive-through penalty: serve it the first time round under the green flag (called off when the VSC comes out) ---
+        if (car.DriveThroughs > 0)
+        {
+            var toEntry = track.DistanceToPitEntry(car.TrackS);
+            car.DriveThroughPlanned = race.DriveThroughDue(car) && (car.DriveThroughPlanned || toEntry > 350 && toEntry < track.Length * 0.6);
         }
 
         // --- Pit strategy ---

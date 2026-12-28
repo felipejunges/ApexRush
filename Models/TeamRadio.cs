@@ -33,6 +33,7 @@ public sealed class TeamRadio
     private int _lap;
     private bool _halfLapDone, _pitCallDone, _planSaid;
     private bool _vscOn, _vscOrdering, _vscEnding, _finished, _pitRequested;
+    private int _penalties;
     private Car? _gapTo;
     private double _gapBefore = double.NaN;
 
@@ -253,7 +254,7 @@ public sealed class TeamRadio
                 if (window is { } w && _race.CurrentLap(p) >= w.Earliest)
                     Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. This is a good moment to refuel, a stop costs less now.", 0, Kind.Urgent);
                 else if (NeedsWork(p)) Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. A stop is cheaper now, box if you can.", 0, Kind.Urgent);
-                else Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. Hold your place, the battery is charging.", 0, Kind.Urgent);
+                else Say(RadioLevel.Necessary, "vsc", $"Virtual safety car. Hold your place.", 0, Kind.Urgent);
             }
             else if (!_vscOn) Say(RadioLevel.Necessary, "green", $"GREEN FLAG! GREEN GREEN GREEN!!!", 0, Kind.Urgent);
         }
@@ -267,6 +268,14 @@ public sealed class TeamRadio
         _vscOrdering = _race.VscOrdering;
         if (_race.VscEnding && !_vscEnding) Say(RadioLevel.Necessary, "green", $"Get ready, green flag coming.", 0, Kind.Urgent);
         _vscEnding = _race.VscEnding;
+
+        if (p.DriveThroughs != _penalties)
+        {
+            if (p.DriveThroughs > _penalties)
+                Say(RadioLevel.Necessary, "penalty", $"We have a drive-through penalty, for not giving the place back. Wait for the green flag, then drive through the pit lane.", 0, Kind.Urgent);
+            else if (!p.Finished) Say(RadioLevel.Necessary, "penalty", $"Penalty served. Push now.", 0, Kind.Urgent);
+            _penalties = p.DriveThroughs;
+        }
 
         var place = _race.PositionOf(p);
         var ahead = place > 1 ? _race.Standings[place - 2] : null;
@@ -529,6 +538,12 @@ public sealed class TeamRadio
             else if (lap >= w.Best)
                 Say(RadioLevel.Necessary, "box", $"Stay out, you'd come out near {traffic!.Name}. Box for fuel next lap.", 0, Kind.Urgent);
             if (lap >= w.Best || lap >= w.Earliest && (_race.VscActive || NeedsWork(p))) return;
+        }
+
+        if (_race.DriveThroughDue(p))
+        {
+            Say(RadioLevel.Necessary, "box", $"Come in this lap for the drive-through penalty. Don't request a stop.", 0, Kind.Urgent);
+            return;
         }
 
         if (!NeedsWork(p)) return;
