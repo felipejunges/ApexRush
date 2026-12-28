@@ -1167,6 +1167,7 @@ public sealed class RaceCanvas : Control
             else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
+            else if (race.Limits.Owed(c) > 0) Text(ctx, "CUT", x + 184, y, 11, Hud.Orange, true); // has to give time back
             else if (c.DriveThroughs > 0) Text(ctx, "PEN", x + 184, y, 11, Hud.Red, true); // drive-through to serve
             else if (c.DrsOpen) Text(ctx, "DRS", x + 184, y, 11, Hud.Cyan, true);
             var close = Math.Abs(race.TimeGap(c, race.Player)) <= Race.DrsGapSeconds; // within DRS range of the player: highlight (also with the gaps to the leader)
@@ -1558,6 +1559,7 @@ public sealed class RaceCanvas : Control
 
         // Virtual safety car (DRS is off meanwhile, so it takes the DRS banner's place)
         if (race.State == RaceState.Running && (race.Neutralised || race.YellowAhead(p) != null)) DrawCautionBanner(ctx, w, h);
+        else if (race.State == RaceState.Running && race.Limits.Owed(p) > 0 && !p.InPitLane) DrawGiveTimeBack(ctx, w);
 
         // Double yellow: a stranded car ahead
         if (race.PlayerStuckCarAhead is { } stuck && race.State == RaceState.Running)
@@ -1581,7 +1583,7 @@ public sealed class RaceCanvas : Control
             Text(ctx, "Car too damaged? G = call the tow", w / 2, h - 96, 16, Hud.Yellow, true, TextAlign.Center, Hud.Panel);
 
         // DRS available: flashy banner while the player may open it
-        if (race.State == RaceState.Running && race.YellowAhead(p) == null && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
+        if (race.State == RaceState.Running && race.YellowAhead(p) == null && race.Limits.Owed(p) <= 0 && p.DrsAllowed && !p.DrsOpen && !p.InPitLane && race.Track.InDrsZone(p.TrackS))
             DrawDrsBanner(ctx, w);
 
         // Pit entry reminder
@@ -1636,6 +1638,20 @@ public sealed class RaceCanvas : Control
 
     private static readonly IPen LimitSignPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(220, 30, 30)), 4);
     private static readonly IPen YellowFramePen = new ImmutablePen(LightYellow, 8);
+
+    /// <summary>The player cut a corner: how much time is still to be given back, and how long there is to do it. Green while it counts.</summary>
+    private void DrawGiveTimeBack(DrawingContext ctx, double w)
+    {
+        var limits = _race!.Limits;
+        var p = _race.Player;
+        var counting = limits.GivingBack(p);
+        const double width = 520, height = 58, y = 86;
+        ctx.FillRectangle(counting || (int)(_race.Time * 4) % 2 == 0 ? Hud.Panel : Hud.TagBg, new Rect(w / 2 - width / 2, y, width, height), 10);
+        var brush = counting ? Hud.Green : Hud.Orange;
+        Text(ctx, $"SLOW DOWN - {Math.Max(0.1, limits.Owed(p)):0.0}s to give back", w / 2, y + 4, 28, brush, true, TextAlign.Center);
+        Text(ctx, counting ? "that's it, keep going slowly" : $"corner cut - lift off or brake within {Math.Ceiling(limits.TimeLeft(p)):0}s or get a drive-through penalty",
+            w / 2, y + 38, 13, brush, true, TextAlign.Center);
+    }
 
     /// <summary>Virtual safety car, safety car or a yellow sector: what it is and what the player has to do.</summary>
     private void DrawCautionBanner(DrawingContext ctx, double w, double h)

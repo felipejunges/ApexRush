@@ -34,6 +34,7 @@ public sealed class TeamRadio
     private bool _halfLapDone, _pitCallDone, _planSaid;
     private bool _vscOn, _scOn, _scComingIn, _wavedBy, _vscEnding, _finished, _pitRequested;
     private int _penalties;
+    private bool _owesTime;
     private Car? _gapTo;
     private double _gapBefore = double.NaN;
 
@@ -282,10 +283,14 @@ public sealed class TeamRadio
             else Say(RadioLevel.Normal, "yellow", $"Yellow flag ahead, sector {yellow + 1}. Careful.", 20, Kind.Urgent);
         }
 
+        var owes = _race.Limits.Owed(p) > 0;
+        if (owes && !_owesTime) Say(RadioLevel.Necessary, "cut", $"You cut the corner. Slow down and give the time back, or we get a penalty.", 0, Kind.Urgent);
+        _owesTime = owes;
+
         if (p.DriveThroughs != _penalties)
         {
             if (p.DriveThroughs > _penalties)
-                Say(RadioLevel.Necessary, "penalty", $"We have a drive-through penalty, for not giving the place back. Wait for the green flag, then drive through the pit lane.", 0, Kind.Urgent);
+                Say(RadioLevel.Necessary, "penalty", $"We have a drive-through penalty, {p.DriveThroughReason}. Wait for the green flag, then drive through the pit lane.", 0, Kind.Urgent);
             else if (!p.Finished) Say(RadioLevel.Necessary, "penalty", $"Penalty served. Push now.", 0, Kind.Urgent);
             _penalties = p.DriveThroughs;
         }
