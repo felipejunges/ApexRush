@@ -391,6 +391,56 @@ public sealed class Track
         }
     }
 
+    private double[]? _referenceSpeed;
+
+    /// <summary>
+    /// Time (s) a quick car on fresh softs needs on the racing line for the next <paramref name="ds"/> metres of the lap from
+    /// <paramref name="s"/> on; slower in the corners with less <paramref name="grip"/>. See <see cref="TrackLimits"/>.
+    /// </summary>
+    public double ReferenceTime(double s, double ds, double grip)
+    {
+        _referenceSpeed ??= ReferenceSpeeds();
+        var time = 0.0;
+        // Normally one short step; a long one only after a big shortcut.
+        for (var done = 0.0; done < Math.Abs(ds); done += Spacing)
+        {
+            var i = Wrap((int)Math.Round((s - Math.Sign(ds) * done) / Spacing));
+            var v = _referenceSpeed[i];
+            if (v < 0.8 * Physics.TopSpeed) v *= Math.Sqrt(Math.Clamp(grip, 0.3, 1));
+            time += Math.Min(Spacing, Math.Abs(ds) - done) / v;
+        }
+
+        return ds < 0 ? -time : time;
+    }
+
+    /// <summary>Speed along the lap (metres of centre line per second) of a car on the racing line.</summary>
+    private double[] ReferenceSpeeds()
+    {
+        const double decel = Physics.BrakeDecel * 0.85;
+        var v = new double[Count];
+        for (var i = 0; i < Count; i++) v[i] = Math.Min(Physics.TopSpeed, Math.Sqrt(Physics.BaseGrip * 0.95 * LineRadius[i]));
+        for (var pass = 0; pass < 2; pass++) // two laps so the profile wraps around the start line
+        {
+            for (var i = Count - 1; i >= 0; i--) v[i] = Math.Min(v[i], Math.Sqrt(v[(i + 1) % Count] * v[(i + 1) % Count] + 2 * decel * Spacing));
+            for (var i = 0; i < Count; i++)
+            {
+                var prev = v[(i - 1 + Count) % Count];
+                v[i] = Math.Min(v[i], Math.Sqrt(prev * prev + 2 * Physics.EngineAccel * Math.Max(0.02, 1 - prev / (Physics.TopSpeed * 1.05)) * Spacing));
+            }
+        }
+
+        // The racing line is shorter than the centre line in the corners.
+        var speeds = new double[Count];
+        for (var i = 0; i < Count; i++)
+        {
+            int a = Wrap(i - 1), b = Wrap(i + 1);
+            var line = (Points[b] + Normals[b] * LineOffset[b] - Points[a] - Normals[a] * LineOffset[a]).Length;
+            speeds[i] = v[i] * 2 * Spacing / Math.Max(0.5, line);
+        }
+
+        return speeds;
+    }
+
     // ---- Barriers (street circuits)
     public bool HasWalls { get; private set; }
 

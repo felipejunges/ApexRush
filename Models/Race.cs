@@ -335,6 +335,13 @@ public sealed class Race
         car.LapsCompleted++;
         if (car.InPitLane) car.StintStartLap++; // finished in the pit lane: not a lap of this stint, nor of the next one
         var lapTime = Time - car.LapStartTime;
+        if (Limits.Cutting(car) && car is { LapValid: true, InPitLane: false }) // across the line: neither this lap nor the next one counts
+        {
+            car.LapValid = false;
+            if (car.IsPlayer) Message("CORNER CUT - lap deleted", Color.FromRgb(255, 80, 80), 4);
+        }
+
+        car.LapCut = false;
         if (car.LapValid && !car.InPitLane)
         {
             car.LastLap = lapTime;
@@ -718,8 +725,9 @@ public sealed class Race
             else if (car.Ai != null) car.Ai.Drive(car, Track, RoadCars, dt, this);
             car.Update(dt, Track, true);
 
-            var prevS = car.TrackS;
+            var (prevS, prevProgress) = (car.TrackS, car.Progress);
             var crossed = car.UpdateTrackPosition(Track);
+            Limits.Update(car, car.Progress - prevProgress, dt);
             HoldBehindPitExitLine(car, dt);
             HitWalls(car);
             car.RecordCheckpoints(Time);
@@ -994,12 +1002,14 @@ public sealed class Race
         var lapTime = Time - car.LapStartTime;
         car.LastLap = lapTime;
         car.LapStartTime = Time;
-        // A lap the tow helped with is not timed.
-        var timed = (car.LapsCompleted - 1) * Track.Length >= car.UntimedUntil;
+        // A lap the tow or a cut corner helped with is not timed.
+        var towed = (car.LapsCompleted - 1) * Track.Length < car.UntimedUntil;
+        var timed = !towed && !car.LapCut && !Limits.Cutting(car);
+        car.LapCut = false;
         var best = timed && (double.IsNaN(car.BestLap) || lapTime < car.BestLap);
         if (best) car.BestLap = lapTime;
         if (car.IsPlayer && !timed)
-            Message($"Lap {car.LapsCompleted} (towed - not timed)", Color.FromRgb(255, 160, 60));
+            Message($"Lap {car.LapsCompleted} ({(towed ? "towed" : "corner cut")} - not timed)", Color.FromRgb(255, 160, 60));
         else if (car.IsPlayer)
         {
             Message($"Lap {car.LapsCompleted}: {MathUtil.FormatTime(lapTime)}{(best ? "  (personal best)" : "")}", best ? Color.FromRgb(120, 255, 120) : Color.FromRgb(255, 255, 255));
@@ -1019,7 +1029,7 @@ public sealed class Race
         if (FlagOut)
         {
             car.Finished = true;
-            car.TimePenalty = car.DriveThroughs * Physics.UnservedPenaltyTime; // too late to serve them now
+            car.TimePenalty = car.DriveThroughs * Physics.UnservedPenaltyTime + Limits.AtFlag(car); // too late to serve them now
             car.DriveThroughs = 0;
             car.DriveThroughPlanned = false;
             car.FinishTime = Time + car.TimePenalty;
@@ -1033,7 +1043,7 @@ public sealed class Race
                 PlayerFinishedAt = Time;
                 car.Ai = new AiDriver(Difficulty.Easy, 1);
                 UpdateStandings();
-                Message($"CHEQUERED FLAG - you finished P{PositionOf(car)}{(car.TimePenalty > 0 ? $" (+{car.TimePenalty:0}s: penalty not served)" : "")}", Color.FromRgb(255, 255, 255), 6);
+                Message($"CHEQUERED FLAG - you finished P{PositionOf(car)}{(car.TimePenalty > 0 ? $" (+{car.TimePenalty:0.#}s: penalty not served)" : "")}", Color.FromRgb(255, 255, 255), 6);
             }
 
         }
@@ -2088,15 +2098,28 @@ public sealed class Race
             _scPassed.Remove(car);
             if (to == SafetyCar.Car) SetPhase(Phase.ScLeader); // it is a lap ahead of the safety car now
             else _vscOrder.Remove(car); // put back in where it is now: it pays with the penalty instead
-            car.DriveThroughs++;
-            PenaltyCount++;
-            Message(car.IsPlayer
-                    ? $"DRIVE-THROUGH PENALTY - {(to == SafetyCar.Car ? "overtook the safety car" : $"place not given back to {to.Name}")}. Serve it under the green flag"
-                    : $"{car.Name}: drive-through penalty ({(to == SafetyCar.Car ? "overtook the safety car" : $"place not given back to {to.Name}")})",
-                car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), car.IsPlayer ? 6 : 4);
+            GiveDriveThrough(car, 1, to == SafetyCar.Car ? "overtook the safety car" : $"place not given back to {to.Name}", "for not giving the place back");
         }
         UpdateVscOrder();
     }
+
+    /// <param name="why">For the message on the screen.</param>
+    /// <param name="reason">For the engineer ("We have a drive-through penalty, ...").</param>
+    public void GiveDriveThrough(Car car, int count, string why, string reason)
+    {
+        car.DriveThroughs += count;
+        car.DriveThroughReason = reason;
+        PenaltyCount += count;
+        Message(car.IsPlayer
+                ? $"{(count > 1 ? $"{count} DRIVE-THROUGH PENALTIES" : "DRIVE-THROUGH PENALTY")} - {why}. Serve it under the green flag"
+                : $"{car.Name}: drive-through penalty ({why})",
+            car.IsPlayer ? Color.FromRgb(255, 80, 80) : Color.FromRgb(255, 160, 60), car.IsPlayer ? 6 : 4);
+    }
+
+    /// <summary>Corner cutting: time gained off the track, to be given back.</summary>
+    public TrackLimits Limits => _limits ??= new TrackLimits(this);
+
+    private TrackLimits? _limits;
 
     /// <summary>
     /// Under the VSC: which cars are ahead of a car they were behind when it came out, and must give the place back.

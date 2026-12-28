@@ -613,6 +613,11 @@ public sealed class AiDriver
 
         if (pitBlocked) targetSpeed = Math.Min(targetSpeed, car.Speed - 1.5);
         if (giveBackTo != null) targetSpeed = Math.Min(targetSpeed, Physics.VscGiveBackSpeed);
+        // Cut a corner: give the time back, first of all when nobody is right behind.
+        var givingTimeBack = !vsc && race.Limits.Owed(car) > 0 && (race.Limits.TimeLeft(car) < 9 ||
+            !cars.Any(o => o != car && !o.InPitLane && track.SignedDelta(car.TrackS, o.TrackS) is > 0 and < 25 && Math.Abs(o.Lateral - car.Lateral) < 2.8));
+        var wanted = targetSpeed; // without giving time back: braking for a corner stays as hard as it has to be
+        if (givingTimeBack) targetSpeed = Math.Min(targetSpeed, race.Limits.GiveBackSpeed(car));
 
         // Blue flag on a straight: ease off so the faster car gets by quickly.
         if (yielding)
@@ -645,7 +650,7 @@ public sealed class AiDriver
             car.Throttle = 0;
             car.Brake = MathUtil.Clamp((car.Speed - targetSpeed) / 4, 0.15, 1);
             // Letting a car through: slow down firmly, never stamp on the brakes in front of it.
-            if (yielding || giveBackTo != null) car.Brake = Math.Min(car.Brake, _yieldGentle ? 0.12 : Physics.BlueFlagMaxBrake);
+            if (yielding || giveBackTo != null || givingTimeBack && car.Speed < wanted + 0.4) car.Brake = Math.Min(car.Brake, _yieldGentle ? 0.12 : Physics.BlueFlagMaxBrake);
         }
         else if (Lifting(car, track, liftSpeed, liftCornerSpeed, ahead != null && aheadGap / Math.Max(v, 20) < 1.0, dt))
         {

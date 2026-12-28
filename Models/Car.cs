@@ -392,6 +392,14 @@ public static class Physics
     public const double MaxSlideFriction = 30;
     public const double OffTrackSlideFactor = 1.5;
 
+    // Grass: it hardly slows the car (cutting a corner costs time through TrackLimits), but it has little grip.
+    /// <summary>Drag on the grass, per m/s of speed.</summary>
+    public const double GrassDrag = 0.03;
+
+    /// <summary>Top speed on the grass; a faster car comes down to it slowly (<see cref="GrassOverTopRate"/>).</summary>
+    public const double GrassTopSpeed = 0.85;
+    public const double GrassOverTopRate = 0.1;
+
     // Loss of control: a hard off-centre hit at speed breaks all four tyres loose (Car.LostControl).
     /// <summary>An impact that leaves the car turning at least this fast (rad/s)...</summary>
     public const double LoseControlRate = 3;
@@ -945,6 +953,12 @@ public sealed class Car
     /// <summary>Drive-through penalties still to serve (<see cref="Race.DriveThroughDue"/>).</summary>
     public int DriveThroughs { get; set; }
 
+    /// <summary>What the last one was for, as the engineer says it.</summary>
+    public string DriveThroughReason { get; set; } = "";
+
+    /// <summary>A corner was cut in this lap (<see cref="TrackLimits"/>): it is no best lap and no record.</summary>
+    public bool LapCut { get; set; }
+
     /// <summary>Computer driver: takes the pit entry this time to serve the penalty.</summary>
     public bool DriveThroughPlanned { get; set; }
 
@@ -1167,7 +1181,7 @@ public sealed class Car
         var tow = 1 + Physics.SlipstreamTop * Slipstream;
         var top = Physics.TopSpeed * (DrsOpen ? Physics.DrsSpeedFactor : 1) * tow * (1 - Physics.DamageTopSpeedLoss * Damage);
         if (Ai != null) top *= Ai.TopSpeedFactor;
-        if (OffTrack) top *= 0.42;
+        if (OffTrack) top *= Physics.GrassTopSpeed;
         if (HasLostWheel) top = Math.Min(top, Physics.WheelLossTopSpeed);
         if (Fuel <= 0 && Finished) top = 12; // dry on the cool-down lap: limps back
         var limiter = InPitLane && !PastPitLimit(track);
@@ -1207,7 +1221,7 @@ public sealed class Car
         dbg.TowTop = tow;
         dbg.DamageTop = 1 - Physics.DamageTopSpeedLoss * Damage;
         dbg.AiTop = Ai?.TopSpeedFactor ?? 1;
-        dbg.OffTrackTop = OffTrack ? 0.42 : 1;
+        dbg.OffTrackTop = OffTrack ? Physics.GrassTopSpeed : 1;
         dbg.FuelEmpty = EngineStopped;
         dbg.PitLimiter = limiter;
         dbg.KersHarvest = KersCoastHarvesting && brake == 0 ? Physics.KersCoastDecel : 0;
@@ -1227,14 +1241,14 @@ public sealed class Car
         }
         else
         {
-            dbg.OverTop = (Speed - top) * 1.2;
+            dbg.OverTop = (Speed - top) * (OffTrack && Speed <= SpeedCap && !HasLostWheel ? Physics.GrassOverTopRate : 1.2);
             accel -= dbg.OverTop;
         }
 
         dbg.BrakeGrip = BrakeGrip * (OffTrack ? 0.6 : 1) * WheelBrakeFactor;
         dbg.Brake = Physics.BrakeDecel * brake * dbg.BrakeGrip;
         dbg.Rolling = 0.25 + Speed * 0.004 + (HasLostWheel ? Physics.WheelLossDrag : 0); // rolling resistance
-        dbg.OffTrackDrag = OffTrack ? Speed * 0.35 : 0;
+        dbg.OffTrackDrag = OffTrack ? Speed * Physics.GrassDrag : 0;
         accel -= dbg.Brake + dbg.Rolling + dbg.OffTrackDrag;
 
         // Steering: the requested yaw rate is limited by tyre grip.
@@ -1425,7 +1439,10 @@ public sealed class Car
         var ds = s - TrackS;
         if (ds < -track.Length / 2) ds += track.Length;
         if (ds > track.Length / 2) ds -= track.Length;
-        if (Math.Abs(ds) > moved + 8 && !onPitShortcut)
+        // Across the infield and back on the asphalt of another part of the lap, driving the right way: the car is there now,
+        // and TrackLimits charges it for the time that saved.
+        var tookShortcut = Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !InPitLane && Math.Abs(lat) < track.HalfWidth && Speed > 5 && Vec2.Dot(Forward, track.Tangents[idx]) > 0.5;
+        if (Math.Abs(ds) > moved + 8 && !onPitShortcut && !tookShortcut)
         {
             // Far off the track the closest point can be on another part of the circuit: the car did not get there
             // (no shortcuts across the infield after a crash) - keep following its own part of the lap.
