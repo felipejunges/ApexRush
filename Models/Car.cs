@@ -398,7 +398,7 @@ public static class Physics
     public const double MaxSlideFriction = 30;
     public const double OffTrackSlideFactor = 1.5;
 
-    // Grass: it hardly slows the car (cutting a corner costs time through TrackLimits), but it has little grip and the tail steps out.
+    // Grass: it hardly slows the car (cutting a corner costs time through TrackLimits), but it has little grip and the tail steps out, more with every wheel on it.
     /// <summary>Drag on the grass, per m/s of speed.</summary>
     public const double GrassDrag = 0.03;
 
@@ -408,6 +408,12 @@ public static class Physics
 
     /// <summary>The tail is loose on the grass from the first speed (m/s) on, fully at the second.</summary>
     public const double GrassLooseFrom = 14, GrassLooseFull = 50;
+
+    /// <summary>How loose the tail is with 0, 1, 2, 3 and 4 wheels on the grass (<see cref="Car.WheelsOnGrass"/>)...</summary>
+    public static readonly double[] GrassWheels = [0, 0.4, 0.8, 1.3, 1.8];
+
+    /// <summary>...and how much more on a soaked track (+100%).</summary>
+    public const double GrassWetLoose = 1;
 
     /// <summary>Time (s) on the grass until the tail is fully loose: a short trip over the edge is forgiven.</summary>
     public const double GrassLooseTime = 0.5;
@@ -749,20 +755,20 @@ public sealed class Car
     private double _grassYaw; // rad/s
 
     /// <summary>
-    /// On the grass the tail steps out: over the bumps, and more with steering, throttle or braking and speed. Counter-steering and
-    /// lifting catch it; too much of it is a spin.
+    /// On the grass the tail steps out: over the bumps, and more with every wheel on it, a wet track, steering, throttle or braking
+    /// and speed. Counter-steering and lifting catch it; too much of it is a spin.
     /// </summary>
     private void UpdateGrass(double dt, double pedals)
     {
-        if (OnGrass && _grassLoose == 0) _grassPhase = Position.X + Position.Y; // not the same bumps every time
-        _grassLoose = OnGrass ? Math.Min(1, _grassLoose + dt / Physics.GrassLooseTime) : 0;
+        if (WheelsOnGrass > 0 && _grassLoose == 0) _grassPhase = Position.X + Position.Y; // not the same bumps every time
+        _grassLoose = WheelsOnGrass > 0 ? Math.Min(1, _grassLoose + dt / Physics.GrassLooseTime) : 0;
         if (_grassLoose == 0 || LostControl)
         {
             _grassYaw = 0;
             return;
         }
 
-        var loose = _grassLoose * Math.Clamp((Speed - Physics.GrassLooseFrom) / (Physics.GrassLooseFull - Physics.GrassLooseFrom), 0, 1);
+        var loose = _grassLoose * Physics.GrassWheels[WheelsOnGrass] * (1 + Physics.GrassWetLoose * TrackWetness) * Math.Clamp((Speed - Physics.GrassLooseFrom) / (Physics.GrassLooseFull - Physics.GrassLooseFrom), 0, 1);
         var upset = loose * (Physics.GrassCoasting + (1 - Physics.GrassCoasting) * pedals);
         _grassPhase += Speed * dt;
         var bumps = 0.65 * Math.Sin(_grassPhase / 11) + 0.35 * Math.Sin(_grassPhase / 4.3);
@@ -871,6 +877,33 @@ public sealed class Car
 
     /// <summary>On the grass; not when off its own part of the lap but on the asphalt of another one.</summary>
     public bool OnGrass => OffTrack && !_onOtherAsphalt;
+
+    /// <summary>Wheels past the strip beside the asphalt, on the grass (0..4). It can be some of them long before the car is <see cref="OffTrack"/>.</summary>
+    public int WheelsOnGrass { get; private set; }
+
+    /// <summary>The middle of each wheel, forwards and to the right of the middle of the car (m).</summary>
+    private static readonly (WheelPosition Wheel, double Forward, double Right)[] Wheels =
+    [
+        (WheelPosition.FrontLeft, 1.35, -0.925), (WheelPosition.FrontRight, 1.35, 0.925),
+        (WheelPosition.RearLeft, -1.5, -0.925), (WheelPosition.RearRight, -1.5, 0.925)
+    ];
+
+    private int CountWheelsOnGrass(Track track)
+    {
+        var grass = track.HalfWidth + Physics.RunOffWidth;
+        if (InPitLane || _onOtherAsphalt || Math.Abs(Lateral) < grass - 2) return 0; // (no wheel is further out than that)
+        var normal = track.Normals[TrackIndex];
+        var count = 0;
+        foreach (var (wheel, forward, right) in Wheels)
+        {
+            if (wheel == LostWheel) continue;
+            var offset = Forward * forward + new Vec2(-Forward.Y, Forward.X) * right;
+            var lateral = Lateral + Vec2.Dot(offset, normal);
+            if (Math.Abs(lateral) > grass && !track.OnPitEntryRoad(TrackS, lateral, Position + offset) && !track.OnPitExitRoad(TrackS, lateral) && !track.OnRunOff(TrackS, lateral)) count++;
+        }
+
+        return count;
+    }
 
     private bool _onOtherAsphalt;
     public bool Sliding { get; private set; }
@@ -1246,6 +1279,7 @@ public sealed class Car
         if (InPitLane) ReverseSpeed = 0;
 
         OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral, Position) && !track.OnPitExitRoad(TrackS, Lateral) && !track.OnRunOff(TrackS, Lateral);
+        WheelsOnGrass = CountWheelsOnGrass(track);
         var massFactor = 1 + 0.12 * Fuel;
         var maxLat = MaxLateral(OnGrass);
 
@@ -1570,6 +1604,7 @@ public sealed class Car
         Progress = progress;
         OnPitExit = false;
         _onOtherAsphalt = false;
+        WheelsOnGrass = 0;
         OffTrack = false; // not updated while the car stands in its box
         Speed = 0;
         StopSliding();

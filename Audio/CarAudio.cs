@@ -401,7 +401,7 @@ public sealed unsafe class CarAudio : IDisposable
             // Tyres: squeal when sliding or locking the brakes; rumble on the grass.
             var squeal = !car.OnGrass && car.Velocity.Length > 8 && (car.Sliding || car.Brake > Physics.LockUpBrake && car.Speed > 30);
             _screechLevel = MathUtil.MoveTowards(_screechLevel, squeal ? 1 : 0, dt * (squeal ? 10 : 5));
-            var rumble = car.OnGrass && car.Speed > 3 ? Math.Min(1, car.Speed / 40) : 0;
+            var rumble = car.Speed > 3 ? Math.Min(1, car.Speed / 40) * (car.OnGrass ? 1 : car.WheelsOnGrass / 4.0) : 0; // louder with every wheel
             _rumbleLevel = MathUtil.MoveTowards(_rumbleLevel, rumble, dt * 6);
 
             var g = Level * volume;
