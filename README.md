@@ -76,7 +76,7 @@ There are two ways to play: build an installer, or run the game from the source 
 
 ```bash
 packaging/build-installers.sh linux
-sudo apt install ./artifacts/ApexRush-0.0.1-linux-amd64.deb
+sudo apt install ./artifacts/ApexRush-0.0.2-linux-amd64.deb
 ```
 
 Then open **Apex Rush** from the applications menu, or run `apexrush` in a terminal. To uninstall: `sudo apt remove apexrush`.
@@ -89,7 +89,7 @@ The installer is built by a Bash script that runs Inno Setup in [Docker](https:/
 packaging/build-installers.sh windows
 ```
 
-Run `artifacts/ApexRush-0.0.1-win-x64-setup.exe` on Windows and follow the steps. The installer is not code-signed, so Windows may show a SmartScreen warning. To uninstall, use **Settings > Apps**.
+Run `artifacts/ApexRush-0.0.2-win-x64-setup.exe` on Windows and follow the steps. The installer is not code-signed, so Windows may show a SmartScreen warning. To uninstall, use **Settings > Apps**.
 
 To build both at once, run the script with no arguments. The version comes from `<Version>` in `ApexRush.csproj`.
 
