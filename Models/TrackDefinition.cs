@@ -335,7 +335,7 @@ public static class TrackLibrary
         new()
         {
             Name = "Indiana",
-            Description = "Traced from the real rectangle (scaled down): four near-identical 90-degree corners joined by long straights and short chutes. Carry speed through the corners or lose it all down the straights.",
+            Description = "Traced from the real rectangle (scaled down): four near-identical 90-degree corners joined by long straights and short chutes, with the outside wall right at the edge of the asphalt. Carry speed through the corners or lose it all down the straights.",
             ControlPoints = P(
                 (0, 0), (8, 645), (11, 669), (16, 692), (26, 719), (44, 750), (57, 767), (75, 786), (99, 805),
                 (118, 817), (144, 828), (165, 835), (195, 840), (256, 840), (317, 839), (378, 838), (413, 836), (435, 832),
@@ -348,7 +348,7 @@ public static class TrackLibrary
                 (0, -14)),
             Width = 20,
             GrassColor = Color.FromRgb(68, 132, 60), SceneryColor = Color.FromRgb(120, 120, 128),
-            Scenery = SceneryKind.Buildings, FuelBurn = 0.79, RaceSpeed = 66, PitSide = -1
+            Scenery = SceneryKind.Buildings, FuelBurn = 0.79, RaceSpeed = 66, PitSide = -1, OuterWall = true, WallMargin = 0
         },
         new()
         {
