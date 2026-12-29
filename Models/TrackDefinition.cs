@@ -84,6 +84,9 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// <summary>A wall beside the pit road on the <see cref="PitShortcuts"/> too, on the side of the track.</summary>
     public bool PitShortcutWalls { get; init; }
 
+    /// <summary>The pit wall goes on before the pit entry, on the same side of the track, from this many metres before the start line. 0 = none.</summary>
+    public double WallBeforePits { get; init; }
+
     /// <summary>
     /// Typical fuel burn here relative to the nominal rate (<see cref="Physics.FullTankRange"/>), measured with Hard computer
     /// drivers. For the fuel estimate until the player has done a clean lap.
@@ -151,7 +154,7 @@ public static class TrackLibrary
             GrassColor = Color.FromRgb(66, 130, 58), SceneryColor = Color.FromRgb(40, 92, 44),
             Scenery = SceneryKind.Trees, FuelBurn = 0.71, RaceSpeed = 44, PitSide = -1,
             // The real way out: inside the S and the long left after it, joining on the back straight.
-            PitExitAfter = 680, PitShortcutWalls = true, PitShortcuts = [(190, 480, [(104.6, 338.5), (117.2, 354.9), (136.9, 352.9), (154.1, 341.1), (169.4, 326.3), (187, 314), (207, 316), (225, 327), (243, 338), (263, 346), (284, 348)])]
+            PitExitAfter = 680, PitShortcutWalls = true, WallBeforePits = 410, PitShortcuts = [(190, 480, [(104.6, 338.5), (117.2, 354.9), (136.9, 352.9), (154.1, 341.1), (169.4, 326.3), (187, 314), (207, 316), (225, 327), (243, 338), (263, 346), (284, 348)])]
         },
         new()
         {

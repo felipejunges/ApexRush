@@ -202,7 +202,7 @@ public sealed class TrackVisual
             AddWall(run);
         }
 
-        foreach (var wall in track.PitRoadWalls) AddWall([.. wall]);
+        foreach (var wall in track.PitWalls) AddWall([.. wall.Points]);
 
         _gridMarks = new StreamGeometry();
         using (var g = ((StreamGeometry)_gridMarks).Open())

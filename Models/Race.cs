@@ -2239,51 +2239,35 @@ public sealed class Race
             if (double.IsNaN(wall)) continue;
             var pen = side * car.Lateral + reachAlong - Math.Abs(wall);
             if (pen <= -0.3) continue;
-            var into = side; // the way out of the track, into the wall
-            if (side == t.PitSign && t.WallsHaveEnds && t.OnPitWall(t.SignedS(car.TrackS)))
-            {
-                // Came round the end of the pit wall: it is just as solid from behind.
-                if (side * car.Lateral > Math.Abs(wall) + Track.WallThickness / 2)
-                {
-                    pen = Math.Abs(wall) + Track.WallThickness + reachAlong - side * car.Lateral;
-                    if (pen <= -0.3) continue;
-                    into = -side;
-                }
-            }
-            else if (pen > 2.5 && t.Definition.WallSections.Length > 0) continue; // came round the end of a wall: behind it, not in it
+            if (pen > 2.5 && t.Definition.WallSections.Length > 0) continue; // came round the end of a wall: behind it, not in it
             var newContact = Time - car.LastWallContact > 0.5;
             car.LastWallContact = Time; // touching, or resting right against it
             if (pen <= 0) continue;
-            HitWall(car, nrm * into, pen, newContact);
+            HitWall(car, nrm * side, t.WallsHaveEnds ? Math.Min(pen, MaxWallPush) : pen, newContact);
         }
 
-        // The walls beside a pit road that goes its own way: solid all round, whichever side the car is on.
-        foreach (var line in t.PitRoadWalls)
+        // The pit walls: solid all round, whichever side the car is on.
+        foreach (var line in t.PitWalls)
         {
-            var nearest = line[0];
-            for (var i = 1; i < line.Length; i++)
-            {
-                var (a, leg) = (line[i - 1], line[i] - line[i - 1]);
-                var p = a + leg * Math.Clamp(Vec2.Dot(car.Position - a, leg) / Math.Max(1e-9, leg.LengthSquared), 0, 1);
-                if ((p - car.Position).LengthSquared < (nearest - car.Position).LengthSquared) nearest = p;
-            }
-
+            if (line.Nearest(car.Position, 4) is not { } nearest) continue;
             var away = nearest - car.Position;
-            if (away.Length is > 6 or < 1e-6) continue;
+            if (away.Length < 1e-6) continue;
             var n = away.Normalized();
             var pen = axle * Math.Abs(Vec2.Dot(car.Forward, n)) + Physics.CarRadius + Track.WallThickness / 2 - away.Length;
             if (pen <= -0.3) continue;
             var newContact = Time - car.LastWallContact > 0.5;
             car.LastWallContact = Time;
-            if (pen > 0) HitWall(car, n, pen, newContact);
+            if (pen > 0) HitWall(car, n, Math.Min(pen, MaxWallPush), newContact);
         }
     }
+
+    /// <summary>A car that ran into the end of a wall is pushed aside by at most this much (m) per step, not moved there at once; more than a car drives in one.</summary>
+    private const double MaxWallPush = 0.7;
 
     /// <summary>The car is <paramref name="pen"/> metres into a wall that lies in direction <paramref name="n"/>: out again, bounce or scrape, damage.</summary>
     private void HitWall(Car car, Vec2 n, double pen, bool newContact)
     {
         const double axle = 1.3;
-        if (Track.WallsHaveEnds) pen = Math.Min(pen, 0.7); // ran into the end of a wall: pushed aside, not moved there at once
         car.Position -= n * pen;
         car.Lateral -= Vec2.Dot(n, Track.Normals[car.TrackIndex]) * pen;
         var vn = Vec2.Dot(car.Velocity, n);
@@ -2358,6 +2342,14 @@ public sealed class Race
             w.Position += w.Velocity * dt;
             w.Velocity *= Math.Max(0, 1 - 6 * dt / speed);
             w.Angle += speed * 0.25 * dt;
+            foreach (var line in Track.PitWalls)
+            {
+                if (line.Nearest(w.Position, 0.9) is not { } q || (q - w.Position).Length < 1e-6) continue;
+                var toWall = (q - w.Position).Normalized();
+                var speedIn = Vec2.Dot(w.Velocity, toWall);
+                if (speedIn > 0) w.Velocity -= toWall * (speedIn * 1.5);
+            }
+
             w.TrackIndex = Track.FindNearest(w.Position, w.TrackIndex);
             var (_, lateral) = Track.Project(w.Position, w.TrackIndex);
             var side = lateral < 0 ? -1 : 1;

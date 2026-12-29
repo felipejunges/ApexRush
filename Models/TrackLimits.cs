@@ -18,10 +18,8 @@ public sealed class TrackLimits(Race race)
     /// <summary>To give back on top of the gain (s): cutting must never pay.</summary>
     public const double Extra = 0.5;
 
-    /// <summary>More than this (s) cannot be given back by slowing down: a drive-through at once, one for every <see cref="GainPerDriveThrough"/> s.</summary>
+    /// <summary>More than this (s) cannot be given back by slowing down: drive-throughs at once, enough of them to cost more than the gain (<see cref="Track.DriveThroughCost"/>).</summary>
     public const double MaxOwed = 5;
-
-    public const double GainPerDriveThrough = 20;
 
     /// <summary>Time to give it back (s). It stands still under the VSC, the SC and in a yellow sector.</summary>
     public const double TimeAllowed = 15;
@@ -155,7 +153,7 @@ public sealed class TrackLimits(Race race)
         if (owed > MaxOwed)
         {
             s.Owed = 0;
-            DriveThrough(car, (int)Math.Ceiling(owed / GainPerDriveThrough), $"{owed:0}s gained by cutting the track");
+            DriveThrough(car, (int)Math.Ceiling(owed / race.Track.DriveThroughCost), $"{owed:0}s gained by cutting the track");
             return;
         }
 
