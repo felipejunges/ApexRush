@@ -392,13 +392,31 @@ public static class Physics
     public const double MaxSlideFriction = 30;
     public const double OffTrackSlideFactor = 1.5;
 
-    // Grass: it hardly slows the car (cutting a corner costs time through TrackLimits), but it has little grip.
+    // Grass: it hardly slows the car (cutting a corner costs time through TrackLimits), but it has little grip and the tail steps out.
     /// <summary>Drag on the grass, per m/s of speed.</summary>
     public const double GrassDrag = 0.03;
 
     /// <summary>Top speed on the grass; a faster car comes down to it slowly (<see cref="GrassOverTopRate"/>).</summary>
     public const double GrassTopSpeed = 0.85;
     public const double GrassOverTopRate = 0.1;
+
+    /// <summary>The tail is loose on the grass from the first speed (m/s) on, fully at the second.</summary>
+    public const double GrassLooseFrom = 14, GrassLooseFull = 50;
+
+    /// <summary>Time (s) on the grass until the tail is fully loose: a short trip over the edge is forgiven.</summary>
+    public const double GrassLooseTime = 0.5;
+
+    /// <summary>Yaw acceleration (rad/s²) from the bumps and from steering, at full throttle or braking...</summary>
+    public const double GrassBumps = 3.2, GrassOversteer = 2.6;
+
+    /// <summary>...and the share of it left when coasting: lifting calms the car.</summary>
+    public const double GrassCoasting = 0.25;
+
+    /// <summary>The further the tail is out, the more it wants to come round (rad/s² per rad of slip), and the share of the yaw rate lost per second.</summary>
+    public const double GrassSwing = 5, GrassYawDamping = 2;
+
+    /// <summary>With the tail out this far (rad) the car is lost: a real spin.</summary>
+    public const double GrassSpinSlip = 0.4;
 
     // Loss of control: a hard off-centre hit at speed breaks all four tyres loose (Car.LostControl).
     /// <summary>An impact that leaves the car turning at least this fast (rad/s)...</summary>
@@ -719,6 +737,39 @@ public sealed class Car
         SlideAmount = speed * Math.Abs(Math.Sin(slip));
     }
 
+    // The tail on the grass
+    private double _grassLoose; // 0..1
+    private double _grassPhase;
+    private double _grassYaw; // rad/s
+
+    /// <summary>
+    /// On the grass the tail steps out: over the bumps, and more with steering, throttle or braking and speed. Counter-steering and
+    /// lifting catch it; too much of it is a spin.
+    /// </summary>
+    private void UpdateGrass(double dt, double pedals)
+    {
+        if (OnGrass && _grassLoose == 0) _grassPhase = Position.X + Position.Y; // not the same bumps every time
+        _grassLoose = OnGrass ? Math.Min(1, _grassLoose + dt / Physics.GrassLooseTime) : 0;
+        if (_grassLoose == 0 || LostControl)
+        {
+            _grassYaw = 0;
+            return;
+        }
+
+        var loose = _grassLoose * Math.Clamp((Speed - Physics.GrassLooseFrom) / (Physics.GrassLooseFull - Physics.GrassLooseFrom), 0, 1);
+        var upset = loose * (Physics.GrassCoasting + (1 - Physics.GrassCoasting) * pedals);
+        _grassPhase += Speed * dt;
+        var bumps = 0.65 * Math.Sin(_grassPhase / 11) + 0.35 * Math.Sin(_grassPhase / 4.3);
+        var v = Velocity;
+        var slip = Speed > 5 ? MathUtil.WrapAngle(Heading - v.Angle) : 0;
+        _grassYaw += (upset * (Physics.GrassBumps * bumps + Physics.GrassOversteer * SteerAngle + Physics.GrassSwing * slip) - Physics.GrassYawDamping * _grassYaw) * dt;
+        Heading = MathUtil.WrapAngle(Heading + _grassYaw * dt); // the momentum goes on where it was going
+        SetVelocity(v);
+        if (Math.Abs(slip) < Physics.GrassSpinSlip || Speed < Physics.LoseControlMinSpeed || loose == 0) return;
+        LostControl = true;
+        SpinRate = _grassYaw + Math.Sign(slip) * Physics.SpinControlRate;
+    }
+
     /// <summary>Velocity just before the contacts of this step were resolved.</summary>
     public Vec2 LastVelocity { get; set; }
 
@@ -811,6 +862,11 @@ public sealed class Car
     public double Lateral { get; set; }
     public double Progress { get; set; }
     public bool OffTrack { get; private set; }
+
+    /// <summary>On the grass; not when off its own part of the lap but on the asphalt of another one.</summary>
+    public bool OnGrass => OffTrack && !_onOtherAsphalt;
+
+    private bool _onOtherAsphalt;
     public bool Sliding { get; private set; }
     public double SlideAmount { get; private set; }
 
@@ -1173,7 +1229,7 @@ public sealed class Car
 
         OffTrack = !InPitLane && Math.Abs(Lateral) > track.HalfWidth + Physics.OffTrackTolerance && !track.OnPitEntryRoad(TrackS, Lateral, Position) && !track.OnPitExitRoad(TrackS, Lateral) && !track.OnRunOff(TrackS, Lateral);
         var massFactor = 1 + 0.12 * Fuel;
-        var maxLat = MaxLateral(OffTrack);
+        var maxLat = MaxLateral(OnGrass);
 
         if (!DrsAllowed || InPitLane || !track.InDrsZone(TrackS) || Brake > 0 || Fuel <= 0) DrsOpen = false;
         else if (DrsRequested) DrsOpen = true;
@@ -1181,7 +1237,7 @@ public sealed class Car
         var tow = 1 + Physics.SlipstreamTop * Slipstream;
         var top = Physics.TopSpeed * (DrsOpen ? Physics.DrsSpeedFactor : 1) * tow * (1 - Physics.DamageTopSpeedLoss * Damage);
         if (Ai != null) top *= Ai.TopSpeedFactor;
-        if (OffTrack) top *= Physics.GrassTopSpeed;
+        if (OnGrass) top *= Physics.GrassTopSpeed;
         if (HasLostWheel) top = Math.Min(top, Physics.WheelLossTopSpeed);
         if (Fuel <= 0 && Finished) top = 12; // dry on the cool-down lap: limps back
         var limiter = InPitLane && !PastPitLimit(track);
@@ -1221,7 +1277,7 @@ public sealed class Car
         dbg.TowTop = tow;
         dbg.DamageTop = 1 - Physics.DamageTopSpeedLoss * Damage;
         dbg.AiTop = Ai?.TopSpeedFactor ?? 1;
-        dbg.OffTrackTop = OffTrack ? Physics.GrassTopSpeed : 1;
+        dbg.OffTrackTop = OnGrass ? Physics.GrassTopSpeed : 1;
         dbg.FuelEmpty = EngineStopped;
         dbg.PitLimiter = limiter;
         dbg.KersHarvest = KersCoastHarvesting && brake == 0 ? Physics.KersCoastDecel : 0;
@@ -1241,14 +1297,14 @@ public sealed class Car
         }
         else
         {
-            dbg.OverTop = (Speed - top) * (OffTrack && Speed <= SpeedCap && !HasLostWheel ? Physics.GrassOverTopRate : 1.2);
+            dbg.OverTop = (Speed - top) * (OnGrass && Speed <= SpeedCap && !HasLostWheel ? Physics.GrassOverTopRate : 1.2);
             accel -= dbg.OverTop;
         }
 
-        dbg.BrakeGrip = BrakeGrip * (OffTrack ? 0.6 : 1) * WheelBrakeFactor;
+        dbg.BrakeGrip = BrakeGrip * (OnGrass ? 0.6 : 1) * WheelBrakeFactor;
         dbg.Brake = Physics.BrakeDecel * brake * dbg.BrakeGrip;
         dbg.Rolling = 0.25 + Speed * 0.004 + (HasLostWheel ? Physics.WheelLossDrag : 0); // rolling resistance
-        dbg.OffTrackDrag = OffTrack ? Speed * Physics.GrassDrag : 0;
+        dbg.OffTrackDrag = OnGrass ? Speed * Physics.GrassDrag : 0;
         accel -= dbg.Brake + dbg.Rolling + dbg.OffTrackDrag;
 
         // Steering: the requested yaw rate is limited by tyre grip.
@@ -1300,6 +1356,7 @@ public sealed class Car
             Speed = Math.Max(0, Speed + accel * dt);
             Heading = MathUtil.WrapAngle(Heading + yaw * dt);
         }
+        if (!InReverse) UpdateGrass(dt, Math.Max(throttle, brake));
         if (SpinRate != 0 && !LostControl)
         {
             // The spin turns the car, not its momentum: what is no longer along the heading becomes sliding.
@@ -1436,6 +1493,16 @@ public sealed class Car
             idx = track.Wrap((int)Math.Round(s / Track.Spacing));
             onPitShortcut = true;
         }
+        // Off its own part of the lap: perhaps on the asphalt of another one, which can be too close by for the search above.
+        _onOtherAsphalt = false;
+        if (!InPitLane && Math.Abs(lat) > track.HalfWidth + Physics.OffTrackTolerance)
+        {
+            var other = track.FindNearest(Position, idx, everywhere: true);
+            var (otherS, otherLat) = track.Project(Position, other);
+            _onOtherAsphalt = Math.Abs(otherLat) < track.HalfWidth;
+            if (_onOtherAsphalt && Speed > 5 && Vec2.Dot(Forward, track.Tangents[other]) > 0.5) (idx, s, lat) = (other, otherS, otherLat);
+        }
+
         var ds = s - TrackS;
         if (ds < -track.Length / 2) ds += track.Length;
         if (ds > track.Length / 2) ds -= track.Length;
@@ -1484,6 +1551,7 @@ public sealed class Car
         Lateral = lateral;
         Progress = progress;
         OnPitExit = false;
+        _onOtherAsphalt = false;
         OffTrack = false; // not updated while the car stands in its box
         Speed = 0;
         StopSliding();
