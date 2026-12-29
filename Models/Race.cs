@@ -784,7 +784,7 @@ public sealed class Race
         var p = Player;
         if (p.Speed < 5) return steer;
         var fullLockLateral = Physics.YawPerSteer(p.Speed) * p.Speed;
-        var max = Math.Min(1, p.MaxLateral(p.OffTrack) * SteerAssistMargin / fullLockLateral);
+        var max = Math.Min(1, p.MaxLateral(p.OnGrass) * SteerAssistMargin / fullLockLateral);
         return Math.Clamp(steer, -max, max);
     }
 

@@ -35,6 +35,15 @@ public sealed class TrackLimits(Race race)
     /// <summary>Time only counts as given back below this share of the car's normal pace: clearly slowing down.</summary>
     public const double SlowPace = 0.8;
 
+    /// <summary>
+    /// Metres of the lap left out in one go from which they are charged in full, however long the way across the grass took:
+    /// this does the work of checkpoints all round the lap.
+    /// </summary>
+    public const double MissedTrack = 100;
+
+    /// <summary>The same while the speed is limited (VSC, SC, yellow sector): there the time gained says nothing, only the distance counts.</summary>
+    public const double MissedTrackLimited = 30;
+
     private const double PaceTime = 20; // s: the normal pace is an average over about this long
 
     private sealed class State
@@ -42,6 +51,8 @@ public sealed class TrackLimits(Race race)
         public double Pace = 0.9; // share of the track's reference pace this car normally reaches
         public bool Measuring;
         public double Gain, Back;
+        public double Missed, MissedTime; // track left out (m), and the time it would have taken
+        public bool Limited; // the speed was limited during (part of) the cut
         public double Owed, Left;
         public bool Slowing;
     }
@@ -66,22 +77,32 @@ public sealed class TrackLimits(Race race)
     public double GiveBackSpeed(Car car) => Math.Max(12, 0.6 * _states[car].Pace / race.Track.ReferenceTime(car.TrackS, 1, car.Grip));
 
     /// <summary>In a cut that has brought a gain so far (for a lap that ends in the middle of one).</summary>
-    public bool Cutting(Car car) => _states.TryGetValue(car, out var s) && s.Measuring && s.Gain >= MinGain;
+    public bool Cutting(Car car) => _states.TryGetValue(car, out var s) && s.Measuring && Gained(s) >= MinGain;
+
+    /// <summary>The time gained in a cut; at least the time for the track it left out, when that is a real piece of the lap.</summary>
+    private static double Gained(State s) =>
+        s.Missed >= (s.Limited ? MissedTrackLimited : MissedTrack) ? Math.Max(s.Gain, s.MissedTime) : s.Gain;
 
     /// <param name="ds">Distance along the lap made in this step.</param>
     public void Update(Car car, double ds, double dt)
     {
         var s = _states[car];
         s.Slowing = false;
-        if (car.InPitLane || car.Stranded || car.Finished || race.Neutralised || race.SpeedLimited(car))
+        if (car.InPitLane || car.Finished)
         {
-            s.Measuring = false; // no gain to speak of, and other rules look after the order
+            // Straight into the pits after leaving out a piece of the lap: that still counts.
+            if (s.Measuring && !car.Finished && s.Missed >= MissedTrack) Judge(car, s);
+            s.Measuring = false;
             return;
         }
 
+        // Limited: no time to gain, but track left out counts all the same. (A car cutting across the infield is a hazard
+        // itself: it turns its own sector yellow, and used to get away with it.)
+        var limited = car.Stranded || race.Neutralised || race.SpeedLimited(car);
+
         var reference = race.Track.ReferenceTime(car.TrackS, ds, car.Grip);
         var expected = reference / s.Pace;
-        if (s.Owed > 0 && (s.Left -= dt) <= 0)
+        if (!limited && s.Owed > 0 && (s.Left -= dt) <= 0)
         {
             s.Owed = 0;
             DriveThrough(car, 1, "time not given back");
@@ -89,15 +110,21 @@ public sealed class TrackLimits(Race race)
 
         // The pit roads and asphalt run-offs are no grass, but a way round the corner all the same.
         var off = car.OffTrack || !car.OnPitExit && Math.Abs(car.Lateral) > race.Track.HalfWidth + Physics.OffTrackTolerance;
-        if (!s.Measuring && off) (s.Measuring, s.Gain) = (true, 0);
+        if (!s.Measuring && off) (s.Measuring, s.Limited, s.Gain, s.Missed, s.MissedTime) = (true, false, 0, 0, 0);
         if (s.Measuring)
         {
-            s.Gain += expected - dt;
+            s.Limited |= limited;
+            s.Gain = limited ? 0 : s.Gain + expected - dt;
+            var moved = car.Velocity.Length * dt;
+            var missed = ds - Math.Clamp(ds, -moved, moved); // further along the lap than the car has driven
+            s.Missed += missed;
+            s.MissedTime += race.Track.ReferenceTime(car.TrackS, missed, car.Grip) / s.Pace;
             s.Back = off ? 0 : s.Back + dt;
             if (s.Back < SettleTime) return;
             s.Measuring = false;
             Judge(car, s);
         }
+        else if (limited) return;
         else if (s.Owed > 0)
         {
             s.Slowing = expected < SlowPace * dt;
@@ -113,17 +140,18 @@ public sealed class TrackLimits(Race race)
 
     private void Judge(Car car, State s)
     {
-        if (s.Gain < MinGain) return;
+        var gain = Gained(s);
+        if (gain < MinGain) return;
         CutCount++;
         car.LapCut = true;
         if (race.IsOpenSession)
         {
-            if (car is { IsPlayer: true, LapValid: true }) race.Message($"CORNER CUT ({s.Gain:0.0}s gained) - lap deleted", Color.FromRgb(255, 80, 80), 4);
+            if (car is { IsPlayer: true, LapValid: true }) race.Message($"CORNER CUT ({gain:0.0}s gained) - lap deleted", Color.FromRgb(255, 80, 80), 4);
             car.LapValid = false;
             return;
         }
 
-        var owed = s.Owed + s.Gain + Extra;
+        var owed = s.Owed + gain + Extra;
         if (owed > MaxOwed)
         {
             s.Owed = 0;
@@ -132,7 +160,7 @@ public sealed class TrackLimits(Race race)
         }
 
         (s.Owed, s.Left) = (owed, TimeAllowed);
-        if (car.IsPlayer) race.Message($"CORNER CUT - {s.Gain:0.0}s gained: slow down and give it back", Color.FromRgb(255, 160, 60), 4);
+        if (car.IsPlayer) race.Message($"CORNER CUT - {gain:0.0}s gained: slow down and give it back", Color.FromRgb(255, 160, 60), 4);
     }
 
     private void DriveThrough(Car car, int count, string why)
@@ -145,7 +173,7 @@ public sealed class TrackLimits(Race race)
     public double AtFlag(Car car)
     {
         var s = _states[car];
-        var owed = s.Owed + (Cutting(car) ? s.Gain + Extra : 0);
+        var owed = s.Owed + (Cutting(car) ? Gained(s) + Extra : 0);
         (s.Owed, s.Measuring) = (0, false);
         return owed > 0 ? owed + FlagPenalty : 0;
     }

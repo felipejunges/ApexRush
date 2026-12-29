@@ -38,9 +38,9 @@ public static class CornerAdvisor
         var v = car.Speed;
         if (v < 8 || car.InPitLane) return default;
 
-        var maxLat = car.MaxLateral(car.OffTrack) * GripMargin;
+        var maxLat = car.MaxLateral(car.OnGrass) * GripMargin;
         // Timed for the brake pressure the player has set.
-        var decel = Physics.BrakeDecel * car.BrakePressure * car.BrakeGrip * (car.OffTrack ? 0.6 : 1) * 0.95;
+        var decel = Physics.BrakeDecel * car.BrakePressure * car.BrakeGrip * (car.OnGrass ? 0.6 : 1) * 0.95;
         var lookAhead = v * v / (2 * decel) + v * WarningSeconds + 20;
         var steps = (int)(lookAhead / Track.Spacing);
 
