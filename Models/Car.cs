@@ -1006,6 +1006,9 @@ public sealed class Car
     /// <summary>Stopped, spinning, spun round or out of fuel on the track (<see cref="Race.UpdateVsc"/>): may be passed under the VSC, and loses its place in the marked order.</summary>
     public bool Hazard { get; set; }
 
+    /// <summary>A hazard or on three wheels: others may pass it under the VSC, the SC and in a yellow sector.</summary>
+    public bool MayBePassed => (Hazard || HasLostWheel) && !InPitLane && !Finished;
+
     /// <summary>Stuck against a wall or another car, or out of fuel. The driver has to reverse out or call the tow: until the car drives freely again it is a hazard for the others.</summary>
     public bool Stranded { get; set; }
 

@@ -760,7 +760,7 @@ public sealed class RaceCanvas : Control
     private static readonly IPen BodyOutline = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb(160, 0, 0, 0)), 0.15);
 
     private static readonly IBrush BlueFlagBrush = new ImmutableSolidColorBrush(Color.FromRgb(60, 140, 255));
-    private static readonly IPen StrandedPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 210, 40)), 0.6);
+    private static readonly IPen DangerPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 210, 40)), 0.6);
     private static readonly IBrush VscBrush = new ImmutableSolidColorBrush(Color.FromArgb(235, 235, 180, 20));
 
     private static readonly IImmutableBrush LightAmber = new ImmutableSolidColorBrush(Color.FromRgb(255, 170, 0));
@@ -810,9 +810,9 @@ public sealed class RaceCanvas : Control
                 ctx.DrawEllipse(null, ring, new Point(car.Position.X, car.Position.Y), 4.2 + 0.6 * pulse, 4.2 + 0.6 * pulse);
         }
 
-        // Stranded in a wall: flashing yellow ring until it is free again.
-        if (car.Stranded && (int)(_race!.Time * 4) % 2 == 0)
-            ctx.DrawEllipse(null, StrandedPen, new Point(car.Position.X, car.Position.Y), 4.6, 4.6);
+        // Yellow ring: in danger, may be passed under the VSC, the SC and in a yellow sector. The player's own car only gets one, flashing, when it is stuck.
+        if (car.IsPlayer ? car.Stranded && (int)(_race!.Time * 4) % 2 == 0 : car.MayBePassed)
+            ctx.DrawEllipse(null, DangerPen, new Point(car.Position.X, car.Position.Y), 4.6, 4.6);
 
         var m = Matrix.CreateRotation(car.Heading) * Matrix.CreateTranslation(car.Position.X, car.Position.Y);
         using var opacity = ctx.PushOpacity(car.GhostTimer > 0 ? car.Finished ? 0.8 : 0.5 : 1.0);
