@@ -87,6 +87,9 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// <summary>The pit wall goes on before the pit entry, on the same side of the track, from this many metres before the start line. 0 = none.</summary>
     public double WallBeforePits { get; init; }
 
+    /// <summary>The pit wall starts again after the pit exit, on the same side of the track, up to this many metres after the start line. 0 = none.</summary>
+    public double WallAfterPits { get; init; }
+
     /// <summary>
     /// Typical fuel burn here relative to the nominal rate (<see cref="Physics.FullTankRange"/>), measured with Hard computer
     /// drivers. For the fuel estimate until the player has done a clean lap.
@@ -393,7 +396,9 @@ public static class TrackLibrary
                 (23, -87), (27, -65), (24, -43), (15, -23)),
             Width = 17,
             GrassColor = Color.FromRgb(170, 160, 90), SceneryColor = Color.FromRgb(120, 110, 60),
-            Scenery = SceneryKind.Rocks, FuelBurn = 0.69, RaceSpeed = 42, PitSide = 1
+            Scenery = SceneryKind.Rocks, FuelBurn = 0.69, RaceSpeed = 42, PitSide = 1,
+            // The wall on the inside goes on along the whole main straight, up to turn 1.
+            WallBeforePits = 195, WallAfterPits = 560
         },
         new()
         {

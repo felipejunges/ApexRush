@@ -9,6 +9,7 @@ namespace ApexRush.Models;
 /// Corner cutting. From the moment a car leaves the track until shortly after it is back, its time is compared with the time it
 /// would have needed on the track at its own pace. Time gained must be given back: the driver has to slow down until it is lost
 /// again (nothing slows the car by itself). Not given back in time: a drive-through penalty. In practice and qualifying the lap is deleted instead.
+/// The player is disqualified, in every session, for leaving out a real piece of the lap with a checkpoint in it (<see cref="SkippedCheckpoint"/>).
 /// </summary>
 public sealed class TrackLimits(Race race)
 {
@@ -34,8 +35,8 @@ public sealed class TrackLimits(Race race)
     public const double SlowPace = 0.8;
 
     /// <summary>
-    /// Metres of the lap left out in one go from which they are charged in full, however long the way across the grass took:
-    /// this does the work of checkpoints all round the lap.
+    /// Metres of the lap left out in one go from which they are charged in full, however long the way across the grass took.
+    /// With a checkpoint among them the player is disqualified.
     /// </summary>
     public const double MissedTrack = 100;
 
@@ -50,6 +51,7 @@ public sealed class TrackLimits(Race race)
         public bool Measuring;
         public double Gain, Back;
         public double Missed, MissedTime; // track left out (m), and the time it would have taken
+        public double From, To; // progress where the car left the track, and where it was last off it
         public bool Limited; // the speed was limited during (part of) the cut
         public double Owed, Left;
         public bool Slowing;
@@ -77,6 +79,13 @@ public sealed class TrackLimits(Race race)
     /// <summary>In a cut that has brought a gain so far (for a lap that ends in the middle of one).</summary>
     public bool Cutting(Car car) => _states.TryGetValue(car, out var s) && s.Measuring && Gained(s) >= MinGain;
 
+    /// <summary>
+    /// The player is in a cut that left out a checkpoint (the start of a sector) and at least <see cref="MissedTrack"/> of the lap: sliding
+    /// past one on the grass is no offence. Going back to where the car left the track undoes it, before it has been on the track elsewhere for <see cref="SettleTime"/>.
+    /// </summary>
+    public bool SkippedCheckpoint(Car car) => car is { IsPlayer: true, Ai: null, Finished: false } && _states[car] is { Measuring: true } s &&
+                                              s.Missed >= MissedTrack && race.Track.CheckpointBetween(s.From, s.To);
+
     /// <summary>The time gained in a cut; at least the time for the track it left out, when that is a real piece of the lap.</summary>
     private static double Gained(State s) =>
         s.Missed >= (s.Limited ? MissedTrackLimited : MissedTrack) ? Math.Max(s.Gain, s.MissedTime) : s.Gain;
@@ -89,7 +98,8 @@ public sealed class TrackLimits(Race race)
         if (car.InPitLane || car.Finished)
         {
             // Straight into the pits after leaving out a piece of the lap: that still counts.
-            if (s.Measuring && !car.Finished && s.Missed >= MissedTrack) Judge(car, s);
+            if (SkippedCheckpoint(car)) race.Disqualify(car);
+            else if (s.Measuring && !car.Finished && s.Missed >= MissedTrack) Judge(car, s);
             s.Measuring = false;
             return;
         }
@@ -108,7 +118,7 @@ public sealed class TrackLimits(Race race)
 
         // The pit roads and asphalt run-offs are no grass, but a way round the corner all the same.
         var off = car.OffTrack || !car.OnPitExit && Math.Abs(car.Lateral) > race.Track.HalfWidth + Physics.OffTrackTolerance;
-        if (!s.Measuring && off) (s.Measuring, s.Limited, s.Gain, s.Missed, s.MissedTime) = (true, false, 0, 0, 0);
+        if (!s.Measuring && off) (s.Measuring, s.Limited, s.Gain, s.Missed, s.MissedTime, s.From) = (true, false, 0, 0, 0, car.Progress - ds);
         if (s.Measuring)
         {
             s.Limited |= limited;
@@ -117,10 +127,12 @@ public sealed class TrackLimits(Race race)
             var missed = ds - Math.Clamp(ds, -moved, moved); // further along the lap than the car has driven
             s.Missed += missed;
             s.MissedTime += race.Track.ReferenceTime(car.TrackS, missed, car.Grip) / s.Pace;
+            if (off || missed > 1) s.To = car.Progress;
             s.Back = off ? 0 : s.Back + dt;
             if (s.Back < SettleTime) return;
+            if (SkippedCheckpoint(car)) race.Disqualify(car);
+            else Judge(car, s);
             s.Measuring = false;
-            Judge(car, s);
         }
         else if (limited) return;
         else if (s.Owed > 0)

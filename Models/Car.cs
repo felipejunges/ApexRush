@@ -1137,6 +1137,10 @@ public sealed class Car
     public double BestLap { get; set; } = double.NaN;
     public bool Finished { get; set; }
     public double FinishTime { get; set; }
+
+    /// <summary>Out of the session for skipping a checkpoint (<see cref="Race.Disqualify"/>): classified last, without a lap time.</summary>
+    public bool Disqualified { get; set; }
+
     public int FinishOrder { get; set; }
 
     /// <summary>Laps completed when the car took the chequered flag (LapsCompleted keeps counting on the cool-down lap).</summary>

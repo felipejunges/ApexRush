@@ -90,7 +90,12 @@ public sealed class TeamRadio
         var p = _race.Player;
         if (p.Finished)
         {
-            if (!_finished && !_race.IsOpenSession)
+            if (!_finished && p.Disqualified)
+            {
+                _queue.Clear();
+                Say(RadioLevel.Necessary, "end", $"We are disqualified for cutting the track. Bring it back to the garage.", 0, Kind.Urgent);
+            }
+            else if (!_finished && !_race.IsOpenSession)
             {
                 var place = _race.PositionOf(p);
                 _queue.Clear();

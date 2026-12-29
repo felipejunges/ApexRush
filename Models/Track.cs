@@ -519,7 +519,7 @@ public sealed class Track
 
     /// <summary>
     /// The pit walls: beside the pit lane, beside pit roads that go their own way (<see cref="TrackDefinition.PitShortcutWalls"/>), and
-    /// before the pit entry (<see cref="TrackDefinition.WallBeforePits"/>). They are no part of <see cref="WallAt"/>: a car hits them wherever it
+    /// before the pit entry and after the pit exit (<see cref="TrackDefinition.WallBeforePits"/>, <see cref="TrackDefinition.WallAfterPits"/>). They are no part of <see cref="WallAt"/>: a car hits them wherever it
     /// comes from, also across the infield, where its lap distance still belongs to another part of the track.
     /// </summary>
     public List<WallLine> PitWalls { get; } = new();
@@ -561,7 +561,8 @@ public sealed class Track
         {
             var s = k * Spacing;
             var i = Wrap(k);
-            if ((OnPitWall(s) || s >= -Definition.WallBeforePits && s < PitEntryS - 6) && !OnOtherPart(i, PitSign * offset)) run.Add(Points[i] + Normals[i] * (PitSign * offset));
+            var beyondPits = s >= -Definition.WallBeforePits && s < PitEntryS - 6 || s > PitExitS + 6 && s <= Definition.WallAfterPits;
+            if ((OnPitWall(s) || beyondPits) && !OnOtherPart(i, PitSign * offset)) run.Add(Points[i] + Normals[i] * (PitSign * offset));
             else EndRun();
         }
 
@@ -829,6 +830,9 @@ public sealed class Track
 
     /// <summary>Sector (0-based, the first one starts at the line) at lap distance <paramref name="s"/>.</summary>
     public int SectorAt(double s) => Math.Min(SectorCount - 1, (int)(WrapS(s) / SectorLength));
+
+    /// <summary>A checkpoint (the start of a sector) lies between these two progress values.</summary>
+    public bool CheckpointBetween(double from, double to) => Math.Floor(to / SectorLength) > Math.Floor(from / SectorLength);
 
     private static double SmoothStep(double t)
     {

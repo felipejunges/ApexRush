@@ -1097,7 +1097,7 @@ public sealed class RaceCanvas : Control
         else if (race.Paused) DrawPause(ctx, w, h);
         else if (ResultsShown(race))
         {
-            if (race.Settings.Session == SessionType.Qualifying) DrawQualifyingResults(ctx, w, h);
+            if (race.IsOpenSession) DrawQualifyingResults(ctx, w, h);
             else DrawResults(ctx, w, h);
         }
     }
@@ -1163,7 +1163,8 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{lap}", x + 130, y + 1, 11, lap < leaderLap ? Hud.Grey : Hud.White, false, TextAlign.Center); // grey: lapped
             Text(ctx, CompoundLetter(c.Compound), x + 148, y, 12, CompoundBrush(c.Compound), true);
             Text(ctx, $"{c.LapsSincePit}", x + 160, y + 1, 11, Hud.Grey); // laps since the last pit stop
-            if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Orange, true);
+            if (c.Disqualified) Text(ctx, "DSQ", x + 184, y, 11, Hud.Red, true);
+            else if (c.Pit == PitPhase.TowPenalty) Text(ctx, "TOW", x + 184, y, 11, Hud.Orange, true);
             else if (c.Stranded) Text(ctx, "STUCK", x + 184, y, 11, Hud.Yellow, true);
             else if (c.InPitLane) Text(ctx, "PIT", x + 184, y, 11, Hud.Yellow, true);
             else if (c.Finished) Text(ctx, "FIN", x + 184, y, 11, Hud.White, true);
@@ -1191,7 +1192,8 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{i + 1}", x + 24, y, 13, Hud.White, true, TextAlign.Right);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + 30, y + 2, 4, 14));
             FitText(ctx, c.Name, x + 40, y, 13, 74, Hud.White, c.IsPlayer);
-            var (tag, tagBrush) = c.Pit == PitPhase.Garage ? ("PIT", Hud.Grey)
+            var (tag, tagBrush) = c.Disqualified ? ("DSQ", Hud.Red)
+                : c.Pit == PitPhase.Garage ? ("PIT", Hud.Grey)
                 : c.Pit == PitPhase.TowPenalty ? ("TOW", Hud.Orange)
                 : c.InPitLane ? ("PIT", Hud.Yellow)
                 : c.Finished ? ("FIN", Hud.White)
@@ -1777,7 +1779,8 @@ public sealed class RaceCanvas : Control
     {
         var race = _race!;
         ctx.FillRectangle(Hud.Dim, new Rect(0, 0, w, h));
-        Text(ctx, "SKIPPING TO THE END", w / 2, h / 2 - 90, 44, Hud.White, true, TextAlign.Center);
+        var disqualified = race.Player.Disqualified;
+        Text(ctx, disqualified ? "DISQUALIFIED" : "SKIPPING TO THE END", w / 2, h / 2 - 90, 44, disqualified ? Hud.Red : Hud.White, true, TextAlign.Center);
         var left = race.TimeRemaining;
         Text(ctx, left > 0 ? $"The others finish qualifying: {(int)left / 60}:{(int)left % 60:00} left" : "Chequered flag: last laps",
             w / 2, h / 2 - 20, 18, Hud.Grey, false, TextAlign.Center);
@@ -1799,13 +1802,15 @@ public sealed class RaceCanvas : Control
         var y = Math.Max(10, h / 2 - height / 2);
         ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 12);
         var pos = race.PositionOf(race.Player);
-        Text(ctx, double.IsNaN(race.Player.BestLap) ? "NO TIME SET - you start from the back" : pos == 1 ? "POLE POSITION!" : $"{race.Player.Name.ToUpperInvariant()} QUALIFIED P{pos}",
-            w / 2, y + 14, 30, pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
+        var practice = race.Settings.Session == SessionType.Practice;
+        Text(ctx, race.Player.Disqualified ? practice ? "DISQUALIFIED" : "DISQUALIFIED - you start from the back"
+            : double.IsNaN(race.Player.BestLap) ? "NO TIME SET - you start from the back" : pos == 1 ? "POLE POSITION!" : $"{race.Player.Name.ToUpperInvariant()} QUALIFIED P{pos}",
+            w / 2, y + 14, 30, race.Player.Disqualified ? Hud.Red : pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
 
         var f = width / 640;
         var cols = new[] { 20.0, 70, 260, 400, 540 };
         var hy = y + 62;
-        string[] headers = ["GRID", "DRIVER", "BEST LAP", "GAP", "LAPS"];
+        string[] headers = [practice ? "POS" : "GRID", "DRIVER", "BEST LAP", "GAP", "LAPS"];
         for (var i = 0; i < headers.Length; i++) Text(ctx, headers[i], x + cols[i] * f, hy, 12, Hud.Grey, true);
         var pole = race.Standings[0].BestLap;
         for (var r = 0; r < rows; r++)
@@ -1817,12 +1822,12 @@ public sealed class RaceCanvas : Control
             Text(ctx, $"{r + 1}", x + cols[0] * f, ry, 15, Hud.White, true);
             ctx.FillRectangle(new ImmutableSolidColorBrush(c.Color), new Rect(x + (cols[1] - 12) * f, ry + 3, 4, 14));
             Text(ctx, c.Name, x + cols[1] * f, ry, 15, Hud.White, c.IsPlayer);
-            Text(ctx, hasTime ? MathUtil.FormatTime(c.BestLap) : "no time", x + cols[2] * f, ry, 15, r == 0 && hasTime ? Hud.Purple : hasTime ? Hud.White : Hud.Grey);
+            Text(ctx, hasTime ? MathUtil.FormatTime(c.BestLap) : c.Disqualified ? "disqualified" : "no time", x + cols[2] * f, ry, 15, r == 0 && hasTime ? Hud.Purple : hasTime ? Hud.White : Hud.Grey);
             Text(ctx, r == 0 || !hasTime ? "" : $"+{c.BestLap - pole:0.000}", x + cols[3] * f, ry, 15, Hud.Grey);
             Text(ctx, $"{Math.Max(0, c.LapsCompleted)}", x + cols[4] * f, ry, 15, Hud.White);
         }
 
-        Text(ctx, "ENTER - start the race      R - qualify again      ESC - menu", w / 2, y + height - 34, 16, Hud.Yellow, true, TextAlign.Center);
+        Text(ctx, practice ? "ENTER - back to menu      R - practise again" : "ENTER - start the race      R - qualify again      ESC - menu", w / 2, y + height - 34, 16, Hud.Yellow, true, TextAlign.Center);
     }
 
     private void DrawResults(DrawingContext ctx, double w, double h)
@@ -1837,7 +1842,8 @@ public sealed class RaceCanvas : Control
         var y = Math.Max(10, h / 2 - height / 2);
         ctx.FillRectangle(Hud.Panel, new Rect(x, y, width, height), 12);
         var pos = race.PositionOf(race.Player);
-        Text(ctx, pos == 1 ? "VICTORY!" : $"{race.Player.Name.ToUpperInvariant()} FINISHED P{pos}", w / 2, y + 14, 30, pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
+        var dsq = race.Player.Disqualified;
+        Text(ctx, dsq ? "DISQUALIFIED - you skipped a checkpoint" : pos == 1 ? "VICTORY!" : $"{race.Player.Name.ToUpperInvariant()} FINISHED P{pos}", w / 2, y + 14, 30, dsq ? Hud.Red : pos <= 3 ? Hud.Yellow : Hud.White, true, TextAlign.Center);
 
         var cols = new[] { 20.0, 60, 210, 300, 440, 580, 660 };
         var hy = y + 62;

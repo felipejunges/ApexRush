@@ -320,6 +320,8 @@ public sealed class Race
     private void UpdateSession()
     {
         if (Settings.Session != SessionType.Qualifying) return;
+        // The player is out: the others finish the session, as after skipping it, for the grid.
+        if (Player.Disqualified && Time - PlayerFinishedAt >= ResultsDelay && !Cars.All(c => c.Finished)) Skipping = true;
         if (!_sessionOver && Time >= SessionLength)
         {
             _sessionOver = true;
@@ -335,6 +337,8 @@ public sealed class Race
 
     private void OnSessionLap(Car car)
     {
+        if (Limits.SkippedCheckpoint(car)) Disqualify(car);
+        if (car.Disqualified) return;
         car.LapsCompleted++;
         if (car.InPitLane) car.StintStartLap++; // finished in the pit lane: not a lap of this stint, nor of the next one
         var lapTime = Time - car.LapStartTime;
@@ -435,6 +439,30 @@ public sealed class Race
         UpdateStandings();
         Message(double.IsNaN(car.BestLap) ? "Session over - no lap time set" : $"Session over - you qualified P{PositionOf(car)}",
             Color.FromRgb(255, 255, 255), 6);
+    }
+
+    /// <summary>
+    /// Out of the session, whichever it is, for skipping a checkpoint (<see cref="TrackLimits.SkippedCheckpoint"/>): last in the
+    /// classification, lap times deleted. The car goes on as a ghost, like one that has finished. After qualifying it starts from the back.
+    /// </summary>
+    public void Disqualify(Car car)
+    {
+        if (car.Finished) return;
+        car.Disqualified = car.Finished = true;
+        car.FinishTime = Time;
+        car.FinishOrder = ++_finishCounter;
+        car.FinishLaps = Math.Max(0, car.LapsCompleted);
+        car.BestLap = double.NaN;
+        car.LapValid = false;
+        car.PitRequested = car.DriveThroughPlanned = car.DrsAllowed = car.Stranded = car.TowRequested = false;
+        car.DriveThroughs = 0;
+        car.BlueFlagFor = null;
+        if (!car.InPitLane) car.GhostTimer = 1e9;
+        if (!car.IsPlayer) return;
+        PlayerFinishedAt = Time;
+        if (!car.InPitLane || !IsOpenSession) car.Ai = new AiDriver(Difficulty.Easy, 1);
+        UpdateStandings();
+        Message("DISQUALIFIED - you skipped a checkpoint", Color.FromRgb(255, 70, 70), 6);
     }
 
     /// <summary>Qualifying order (best lap first, no time at the back), to use as the race grid.</summary>
@@ -1041,6 +1069,8 @@ public sealed class Race
 
     private void OnLapCompleted(Car car)
     {
+        if (Limits.SkippedCheckpoint(car)) Disqualify(car); // over the line in the middle of the cut
+        if (car.Disqualified) return;
         car.LapsCompleted++;
         if (car.InPitLane && car.Pit != PitPhase.DriveThrough) car.StintStartLap++; // finished in the pit lane: not a lap of this stint, nor of the next one
         var lapTime = Time - car.LapStartTime;
@@ -2725,7 +2755,7 @@ public sealed class Race
         if (IsOpenSession)
         {
             Standings = Cars
-                .OrderBy(c => double.IsNaN(c.BestLap) ? 1 : 0)
+                .OrderBy(c => c.Disqualified ? 2 : double.IsNaN(c.BestLap) ? 1 : 0)
                 .ThenBy(c => double.IsNaN(c.BestLap) ? c.Number : c.BestLap)
                 .ToList();
             return;
@@ -2734,7 +2764,8 @@ public sealed class Race
         // Race classification: distance first (laps, then position on the lap); finishers on the same lap by
         // finish time. A lapped car that takes the flag just before you is still a lap behind.
         Standings = Cars
-            .OrderByDescending(ClassifiedDistance)
+            .OrderBy(c => c.Disqualified)
+            .ThenByDescending(ClassifiedDistance)
             .ThenBy(c => c.Finished ? c.FinishTime : double.MaxValue)
             .ToList();
     }
@@ -2778,7 +2809,7 @@ public sealed class Race
     /// <summary>Standings text relative to <paramref name="to"/> (the player or the leader): "-1.4" (ahead), "+0.8" (behind), or whole laps.</summary>
     public string TimeGapText(Car car, Car to)
     {
-        if (car == to) return "--";
+        if (car == to || car.Disqualified || to.Disqualified) return "--";
         var laps = LapsBetween(car, to);
         if (laps != 0) return $"{(laps > 0 ? "-" : "+")}{Math.Abs(laps)} lap{(Math.Abs(laps) > 1 ? "s" : "")}";
         var gap = TimeGap(car, to);
@@ -2789,6 +2820,7 @@ public sealed class Race
     /// <summary>Results: finishing time of the winner, gap to it for the others.</summary>
     public string GapText(Car car)
     {
+        if (car.Disqualified) return "disqualified";
         var leader = Standings[0];
         if (car == leader) return car.Finished ? MathUtil.FormatTime(car.FinishTime) : "Leader";
         var laps = LapsBetween(leader, car);
