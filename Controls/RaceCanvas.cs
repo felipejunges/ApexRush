@@ -1338,7 +1338,17 @@ public sealed class RaceCanvas : Control
         Text(ctx, "Next tyres [T]:", 24, y, 12, Hud.Grey);
         Text(ctx, p.KeepTyres ? "NONE" : Physics.CompoundName(p.NextCompound), 130, y, 12,
             p.KeepTyres ? Hud.Orange : CompoundBrush(p.NextCompound), true);
-        Text(ctx, $"stops {p.PitStops}", 290, y, 11, Hud.Grey, false, TextAlign.Right);
+        // The tyre rule takes the place of the stops, which move down a line.
+        var rule = race.TyreRuleActive;
+        if (rule)
+        {
+            var needs = race.TyreRuleNeeds(p);
+            var met = race.TyreRuleMet(p);
+            Text(ctx, needs != null ? $"must use {(needs == TyreCompound.Soft ? "S" : "H")}" : met ? "S+H done" : "S+H 1 lap", 290, y, 11,
+                needs != null ? Hud.Orange : met ? Hud.Green : Hud.Yellow, true, TextAlign.Right);
+        }
+
+        Text(ctx, $"stops {p.PitStops}", 290, rule ? y + 20 : y, 11, Hud.Grey, false, TextAlign.Right);
 
         // Fuel the crew will add at the next stop: the amount asked for, even if it will not all fit.
         // Laps left with the fuel on board come from the average of the last clean laps (white), or the track's typical
@@ -1611,6 +1621,7 @@ public sealed class RaceCanvas : Control
                 warn = race.DriveThroughDue(p) ? p.PitRequested ? "DRIVE-THROUGH PENALTY - a pit stop does not count [P to cancel it]" : "DRIVE-THROUGH PENALTY - drive through the pits"
                     : race.Neutralised ? "DRIVE-THROUGH PENALTY - wait for the green flag"
                     : $"PENALTY NOT SERVED - +{p.DriveThroughs * Physics.UnservedPenaltyTime:0}s at the finish";
+            else if (!p.PitRequested && race.TyreRuleLastChance(p)) warn = $"TYRE RULE - box this lap for {Physics.CompoundName(race.TyreRuleNeeds(p)!.Value)}, or +{Physics.TyreRulePenaltyTime:0}s";
             else if (p.TyreWear > 0.8) warn = "TYRES DESTROYED - box box!";
             else if (p.Damage >= 0.5) warn = $"HEAVY DAMAGE ({p.Damage * 100:0}%) - box for repairs!";
             if (warn != null && (int)(race.Time * 2) % 2 == 0)

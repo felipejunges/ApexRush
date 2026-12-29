@@ -283,6 +283,13 @@ public sealed class TeamRadio
             else Say(RadioLevel.Normal, "yellow", $"Yellow flag ahead, sector {yellow + 1}. Careful.", 20, Kind.Urgent);
         }
 
+        if (_race.TyreRuleNeeds(p) is { } needs && !p.PitRequested && !p.InPitLane && !p.Finished && p.LapsCompleted >= 0 && _race.Time > 25)
+        {
+            var name = needs == TyreCompound.Soft ? "softs" : "hards";
+            if (_race.TyreRuleLastChance(p)) Say(RadioLevel.Necessary, "tyreRule", $"Box this lap for {name}. It's the last chance to use both dry tyres.", 60, Kind.Urgent);
+            else Say(RadioLevel.Normal, "tyreRulePlan", $"Remember, we have to use both dry tyres. We still need a lap on {name}.", 300);
+        }
+
         var owes = _race.Limits.Owed(p) > 0;
         if (owes && !_owesTime) Say(RadioLevel.Necessary, "cut", $"You cut the corner. Slow down and give the time back, or we get a penalty.", 0, Kind.Urgent);
         _owesTime = owes;
@@ -480,7 +487,7 @@ public sealed class TeamRadio
     private double LapsLeft(Car p) => _race.EstimateRemainingDistance(p) / _race.Track.Length;
 
     /// <summary>A stop is worth it for something other than fuel.</summary>
-    private bool NeedsWork(Car p) => LapsLeft(p) > 1 && (p.TyreWear > 0.55 && LapsLeft(p) > 2 || _race.WrongTyres(p) && LapsLeft(p) > 3 || p.Damage >= 0.3 || p.HasLostWheel);
+    private bool NeedsWork(Car p) => _race.TyreRuleLastChance(p) || LapsLeft(p) > 1 && (p.TyreWear > 0.55 && LapsLeft(p) > 2 || _race.WrongTyres(p) && LapsLeft(p) > 3 || p.Damage >= 0.3 || p.HasLostWheel);
 
     /// <summary>Only just short of fuel: a little lifting may save the stop.</summary>
     private bool NearlyEnoughFuel(Car p) => p.Fuel < _race.FuelNeededToFinish(p) && p.Fuel > 0.96 * _race.FuelNeededToFinish(p);

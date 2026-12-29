@@ -168,6 +168,7 @@ public sealed class Track
         PitExitLineEndS = PitExitS + Math.Clamp(straightAfter - PitExitS, 40, 100);
         PitBoxCount = Math.Max(1, (int)((PitBoxesEndS - PitBoxesStartS - 15) / PitBoxSpacing));
         BuildPitShortcuts();
+        BuildPitRoadWalls();
 
         if (def.HasBridge || def.HasLevelCrossing) FindCrossover(def.HasBridge);
 
@@ -191,7 +192,7 @@ public sealed class Track
         }
 
         FindBrakeBoards();
-        if (def.WallMargin > 0 || def.OuterWall || def.WallSections.Length > 0) BuildWalls(def.WallMargin, def.OuterWall);
+        BuildWalls(def.WallMargin > 0 || def.OuterWall ? def.WallMargin : double.NaN, def.OuterWall);
         ComputeBounds();
         GenerateScenery();
     }
@@ -441,9 +442,7 @@ public sealed class Track
         return speeds;
     }
 
-    // ---- Barriers (street circuits)
-    public bool HasWalls { get; private set; }
-
+    // ---- Barriers: the pit wall on every track, more on street circuits
     /// <summary>Lateral offset of the wall face at each sample, on the left (-) and right (+) side; NaN where there is no wall.</summary>
     public double[] WallLeft { get; private set; } = [];
 
@@ -453,13 +452,12 @@ public sealed class Track
     public double WallAt(int i, int side) => side < 0 ? WallLeft[Wrap(i)] : WallRight[Wrap(i)];
 
     /// <summary>
-    /// Walls <paramref name="margin"/> metres beyond both edges (only the outer one with <paramref name="outerOnly"/>). On the pit side the pit wall (between the track and the
+    /// Walls <paramref name="margin"/> metres beyond both edges (NaN: none; only the outer one with <paramref name="outerOnly"/>). On the pit side the pit wall (between the track and the
     /// pit lane) takes over, with openings where the pit road leaves and rejoins the track. No wall where it would
     /// stand on another part of the track (sections running side by side).
     /// </summary>
     private void BuildWalls(double margin, bool outerOnly)
     {
-        HasWalls = true;
         var left = WallLeft = new double[Count];
         var right = WallRight = new double[Count];
         // Outside of the loop: the side whose normal points away from the centre on most of the lap.
@@ -470,14 +468,9 @@ public sealed class Track
             var s = SignedS(i * Spacing);
             foreach (var side in new[] { -1, 1 })
             {
-                if (outerOnly && side != outer)
-                {
-                    (side < 0 ? left : right)[i] = double.NaN;
-                    continue;
-                }
-                var lat = side * (HalfWidth + (Definition.WallSections.Length > 0 ? SectionMargin(side, s) : margin)); // NaN: open
+                var lat = outerOnly && side != outer ? double.NaN : side * (HalfWidth + (Definition.WallSections.Length > 0 ? SectionMargin(side, s) : margin)); // NaN: open
                 if (side == PitSign && s > PitEntryS - 6 && s < PitExitS + 6)
-                    lat = s > PitWallFromS && s < PitWallToS ? side * PitWallOffset : double.NaN;
+                    lat = OnPitWall(s) ? side * PitWallOffset : double.NaN;
                 if (!double.IsNaN(lat))
                 {
                     var p = Points[i] + Normals[i] * lat;
@@ -521,11 +514,40 @@ public sealed class Track
         return double.NaN;
     }
 
-    /// <summary>The pit wall stands between the track and the pit lane from here (signed distance from the start line)...</summary>
-    public double PitWallFromS => Definition.PitShortcuts.Where(c => c.To < 0).Select(c => c.To).Append(PitLaneStartS - 8).Max();
+    /// <summary>
+    /// The pit wall stands between the track and the pit lane here (signed distance from the start line): wherever the pit lane runs
+    /// beside the track, not where it goes its own way with grass in between.
+    /// </summary>
+    public bool OnPitWall(double s) =>
+        s > PitLaneStartS - 8 && s < PitLaneEndS + 8 && !Definition.PitShortcuts.Any(c => s >= c.From && (s <= c.To || c.To >= PitLaneEndS)); // (no stub of a wall after it)
 
-    /// <summary>...to here: only where the pit lane runs beside the straight, not where it goes its own way.</summary>
-    public double PitWallToS => Definition.PitShortcuts.Where(c => c.To >= 0).Select(c => c.From).Append(PitLaneEndS + 8).Min();
+    /// <summary>
+    /// Middle lines of the walls beside pit roads that go their own way (<see cref="TrackDefinition.PitShortcutWalls"/>), on the side of
+    /// the track. They join the pit wall beside the straight. They do not follow the track, so they are no part of <see cref="WallAt"/>.
+    /// </summary>
+    public List<Vec2[]> PitRoadWalls { get; } = new();
+
+    private void BuildPitRoadWalls()
+    {
+        if (!Definition.PitShortcutWalls) return;
+        var offset = PitWallOffset + WallThickness / 2;
+        foreach (var c in _pitShortcuts)
+        {
+            var wall = new List<Vec2>();
+            if (OnPitWall(c.From - 2)) wall.Add(PointAt(c.From - 2, PitSign * offset));
+            for (var i = 0; i < c.Points.Length; i++)
+            {
+                var along = (c.Points[Math.Min(i + 1, c.Points.Length - 1)] - c.Points[Math.Max(i - 1, 0)]).Normalized();
+                wall.Add(c.Points[i] - along.Perp * (PitSign * (Math.Abs(PitOffset) - offset)));
+            }
+
+            if (OnPitWall(c.To + 2)) wall.Add(PointAt(c.To + 2, PitSign * offset));
+            PitRoadWalls.Add(wall.ToArray());
+        }
+    }
+
+    /// <summary>A car can get behind the walls of this track: they do not go all the way round on both sides.</summary>
+    public bool WallsHaveEnds => Definition.WallMargin <= 0 || Definition.OuterWall || Definition.WallSections.Length > 0;
 
     // ---- Pit road shortcuts: stretches where it has a path of its own (TrackDefinition.PitShortcuts). A place on it still has a lap
     // distance (spread evenly along the path) and a lateral (PitOffset = its middle), so everything in the pit lane works as elsewhere.
@@ -620,8 +642,11 @@ public sealed class Track
         return (WrapS(signed), PitRoadLateral(signed, PitOffset) + Vec2.Dot(p - c.Points[best], dir.Perp));
     }
 
-    /// <summary>Lateral offset of the pit wall between the track and the pit lane (magnitude).</summary>
-    public double PitWallOffset => HalfWidth + 3.0; // face of the pit wall drawn at +3.6 (1.2 m thick)
+    /// <summary>Lateral offset of the pit wall between the track and the pit lane (magnitude): its face on the track side.</summary>
+    public double PitWallOffset => HalfWidth + 3.0;
+
+    /// <summary>All walls are this thick (m).</summary>
+    public const double WallThickness = 1;
 
     private double DistanceToCentre(Vec2 p)
     {

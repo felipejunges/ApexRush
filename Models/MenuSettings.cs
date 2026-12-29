@@ -31,6 +31,7 @@ public sealed record MenuSettings
 
     /// <summary>Percent of the tank.</summary>
     public double StartFuel { get; init; } = 100;
+    public bool BothDryTyres { get; init; }
     public bool ManualGearbox { get; init; }
     public VscSensitivity Vsc { get; init; } = VscSensitivity.Normal;
     public bool BrakingGuide { get; init; } = true;

@@ -84,6 +84,9 @@ public sealed record RaceSettings
     public int Minutes { get; init; } = 5;
     public TyreCompound StartCompound { get; init; } = TyreCompound.Soft;
     public double StartFuel { get; init; } = 1.0;
+
+    /// <summary>Rule: everyone must race at least a lap on soft and a lap on hard tyres. Dropped once it rains (<see cref="Race.TyreRuleActive"/>).</summary>
+    public bool BothDryTyres { get; init; }
     public bool ManualGearbox { get; init; }
     public VscSensitivity Vsc { get; init; } = VscSensitivity.Normal;
 
@@ -633,8 +636,41 @@ public sealed class Race
         settings.Conditions != TrackConditions.RainChance || settings.RainChance <= 0 || SuitsWeather(settings.StartCompound) ? settings.StartCompound
         : RainTyres ?? TyreCompound.Soft;
 
-    /// <summary>The plan for the player's next stop: rain tyres in the wet, otherwise the other slick.</summary>
-    private TyreCompound SuggestTyres(Car car) => RainTyres ?? (car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft);
+    private bool _rained; // at any time in this session
+
+    /// <summary>Both dry compounds must be used in this race: chosen in the menu, no rain so far, and more than one lap.</summary>
+    public bool TyreRuleActive =>
+        Settings.BothDryTyres && !IsOpenSession && !_rained && !Weather.Raining && (Settings.Mode == RaceMode.Time || Settings.Laps > 1);
+
+    private bool RacedOn(Car car, TyreCompound c) =>
+        (c == TyreCompound.Soft ? car.SoftDistance : car.HardDistance) >= Physics.TyreRuleLap * Track.Length;
+
+    /// <summary>The dry compound the car must still fit to meet the rule; null: none (or it is on it now, see <see cref="TyreRuleMet"/>).</summary>
+    public TyreCompound? TyreRuleNeeds(Car car)
+    {
+        if (!TyreRuleActive) return null;
+        if (car.Compound != TyreCompound.Hard && !RacedOn(car, TyreCompound.Hard)) return TyreCompound.Hard;
+        if (car.Compound != TyreCompound.Soft && !RacedOn(car, TyreCompound.Soft)) return TyreCompound.Soft;
+        return null;
+    }
+
+    /// <summary>A lap done on both dry compounds.</summary>
+    public bool TyreRuleMet(Car car) => RacedOn(car, TyreCompound.Soft) && RacedOn(car, TyreCompound.Hard);
+
+    /// <summary>The car must stop at the next pit entry for the rule: later there is no full lap left for the tyres.</summary>
+    public bool TyreRuleLastChance(Car car) =>
+        TyreRuleNeeds(car) != null && !car.Finished && (EstimateRemainingDistance(car) - Track.DistanceToPitEntry(car.TrackS)) / Track.Length is var laps && laps >= Physics.TyreRuleLap &&
+        laps < (Settings.Mode == RaceMode.Time ? 2.9 : 1.9); // a lap earlier in a race over time: the number of laps is only an estimate
+
+    /// <summary>The forecast (always right) has rain well before this car finishes: the rule will be dropped.</summary>
+    public bool RainBeforeFinish(Car car)
+    {
+        var seconds = 0.8 * EstimateRemainingDistance(car) / Track.Definition.RaceSpeed;
+        return Weather.Plan.Any(c => c.Stage >= WeatherStage.LightRain && c.Minute * 60 > Time && c.Minute * 60 < Time + seconds);
+    }
+
+    /// <summary>The plan for the player's next stop: rain tyres in the wet, then what the tyre rule asks for, otherwise the other slick.</summary>
+    private TyreCompound SuggestTyres(Car car) => RainTyres ?? TyreRuleNeeds(car) ?? (car.Compound == TyreCompound.Soft ? TyreCompound.Hard : TyreCompound.Soft);
 
     /// <summary>9 / 0 in "God mode": the weather gets one stage better (-1) or worse (+1).</summary>
     public void ChangeWeather(int step)
@@ -645,6 +681,12 @@ public sealed class Race
     private void UpdateWeather(double dt)
     {
         Weather.Update(Time, dt);
+        if (Weather.Raining && !_rained)
+        {
+            if (TyreRuleActive && !Player.Finished) Message("RAIN - no need to use both dry tyres any more", Color.FromRgb(120, 190, 255), 4);
+            _rained = true;
+        }
+
         foreach (var car in Cars) car.TrackWetness = Weather.Wetness;
         if (Weather.Stage != _lastWeather)
         {
@@ -728,6 +770,8 @@ public sealed class Race
             var (prevS, prevProgress) = (car.TrackS, car.Progress);
             var crossed = car.UpdateTrackPosition(Track);
             Limits.Update(car, car.Progress - prevProgress, dt);
+            if (!car.Finished && car.Compound == TyreCompound.Soft) car.SoftDistance += car.Progress - prevProgress;
+            else if (!car.Finished && car.Compound == TyreCompound.Hard) car.HardDistance += car.Progress - prevProgress;
             HoldBehindPitExitLine(car, dt);
             HitWalls(car);
             car.RecordCheckpoints(Time);
@@ -1030,6 +1074,11 @@ public sealed class Race
         {
             car.Finished = true;
             car.TimePenalty = car.DriveThroughs * Physics.UnservedPenaltyTime + Limits.AtFlag(car); // too late to serve them now
+            // Not for a car lapped so often that it had no time for both.
+            var tyreRule = TyreRuleActive && !TyreRuleMet(car) && car.LapsCompleted > 1;
+            var unserved = car.TimePenalty > 0;
+            if (tyreRule) car.TimePenalty += Physics.TyreRulePenaltyTime;
+            if (tyreRule && !car.IsPlayer) Message($"{car.Name}: +{Physics.TyreRulePenaltyTime:0}s (both dry tyres not used)", Color.FromRgb(255, 160, 60), 4);
             car.DriveThroughs = 0;
             car.DriveThroughPlanned = false;
             car.FinishTime = Time + car.TimePenalty;
@@ -1043,7 +1092,7 @@ public sealed class Race
                 PlayerFinishedAt = Time;
                 car.Ai = new AiDriver(Difficulty.Easy, 1);
                 UpdateStandings();
-                Message($"CHEQUERED FLAG - you finished P{PositionOf(car)}{(car.TimePenalty > 0 ? $" (+{car.TimePenalty:0.#}s: penalty not served)" : "")}", Color.FromRgb(255, 255, 255), 6);
+                Message($"CHEQUERED FLAG - you finished P{PositionOf(car)}{(car.TimePenalty > 0 ? $" (+{car.TimePenalty:0.#}s: {(tyreRule ? "both dry tyres not used" : "")}{(tyreRule && unserved ? ", " : "")}{(unserved ? "penalty not served" : "")})" : "")}", Color.FromRgb(255, 255, 255), 6);
             }
 
         }
@@ -1472,7 +1521,7 @@ public sealed class Race
             car.PitRefuelTarget = Math.Clamp(remaining / FullTankRange * 1.08 + 0.03, car.Fuel, 1);
             car.PitChangeTyres = true;
             // The weather may have changed since the stop was planned.
-            if (!SuitsWeather(car.NextCompound)) car.NextCompound = TyresFor(car, remaining);
+            if (!SuitsWeather(car.NextCompound) || TyreRuleNeeds(car) != null) car.NextCompound = TyresFor(car, remaining);
         }
         car.PitFitWheel = car.HasLostWheel;
         car.PitDamage = car.Damage;
@@ -1502,7 +1551,7 @@ public sealed class Race
         remaining > 0.7 / (Physics.CompoundWear(TyreCompound.Soft) * car.ConsumptionRate * 1.4) ? TyreCompound.Hard : TyreCompound.Soft;
 
     /// <summary>What a computer driver fits now: tyres for the rain, or the slicks for the distance left.</summary>
-    public TyreCompound TyresFor(Car car, double remaining) => RainTyres ?? SlicksFor(car, remaining);
+    public TyreCompound TyresFor(Car car, double remaining) => RainTyres ?? TyreRuleNeeds(car) ?? SlicksFor(car, remaining);
 
     private static string ServicePlanText(Car car)
     {
@@ -2180,7 +2229,7 @@ public sealed class Race
     private void HitWalls(Car car)
     {
         var t = Track;
-        if (!t.HasWalls || car.InPitLane) return;
+        if (car.InPitLane) return;
         const double axle = 1.3;
         var nrm = t.Normals[car.TrackIndex];
         var reachAlong = axle * Math.Abs(Vec2.Dot(car.Forward, nrm)) + Physics.CarRadius;
@@ -2190,40 +2239,79 @@ public sealed class Race
             if (double.IsNaN(wall)) continue;
             var pen = side * car.Lateral + reachAlong - Math.Abs(wall);
             if (pen <= -0.3) continue;
-            if (pen > 2.5 && t.Definition.WallSections.Length > 0) continue; // came round the end of a wall: behind it, not in it
+            var into = side; // the way out of the track, into the wall
+            if (side == t.PitSign && t.WallsHaveEnds && t.OnPitWall(t.SignedS(car.TrackS)))
+            {
+                // Came round the end of the pit wall: it is just as solid from behind.
+                if (side * car.Lateral > Math.Abs(wall) + Track.WallThickness / 2)
+                {
+                    pen = Math.Abs(wall) + Track.WallThickness + reachAlong - side * car.Lateral;
+                    if (pen <= -0.3) continue;
+                    into = -side;
+                }
+            }
+            else if (pen > 2.5 && t.Definition.WallSections.Length > 0) continue; // came round the end of a wall: behind it, not in it
             var newContact = Time - car.LastWallContact > 0.5;
             car.LastWallContact = Time; // touching, or resting right against it
             if (pen <= 0) continue;
-            var n = nrm * side; // out of the track, into the wall
-            car.Position -= n * pen;
-            car.Lateral -= side * pen;
-            var vn = Vec2.Dot(car.Velocity, n);
-            if (vn <= 0) continue;
-            var vt = car.Velocity - n * vn;
-            if (vn < Physics.ReboundMinImpact)
-            {
-                // Glancing: scrape along the wall, turned parallel to it.
-                if (vt.Length > 2 && !car.LostControl && !car.InReverse) car.Heading = vt.Angle;
-                car.SetVelocity(vt * Physics.WallScrape);
-            }
-            else
-            {
-                // A real hit: bounce off, and the corner that hit the wall spins the car.
-                var corner = car.Forward * (axle * Math.Sign(Vec2.Dot(car.Forward, n))) + n * Physics.CarRadius;
-                car.ApplyImpact(-n * (vn * (1 + Physics.WallRestitution)) - vt * (1 - Physics.WallScrape), corner);
-            }
-            if (newContact && vn > 2) ContactStarted?.Invoke(car, car, vn);
-            var hit = Math.Min(Physics.MaxDamagePerHit, Physics.WallDamageFactor * Physics.ImpactDamage(vn));
-            if (hit <= 0) continue;
-            car.Damage = Math.Min(1, car.Damage + hit);
-            if (car.IsPlayer && Time - _lastDamageMessage > 1.0)
-            {
-                _lastDamageMessage = Time;
-                Message($"Into the wall! Damage {car.Damage * 100:0}% (-{car.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top speed)",
-                    hit > 0.1 ? Color.FromRgb(255, 70, 70) : Color.FromRgb(255, 160, 60), 3);
-            }
-            CheckWheelLoss(car, n, hit);
+            HitWall(car, nrm * into, pen, newContact);
         }
+
+        // The walls beside a pit road that goes its own way: solid all round, whichever side the car is on.
+        foreach (var line in t.PitRoadWalls)
+        {
+            var nearest = line[0];
+            for (var i = 1; i < line.Length; i++)
+            {
+                var (a, leg) = (line[i - 1], line[i] - line[i - 1]);
+                var p = a + leg * Math.Clamp(Vec2.Dot(car.Position - a, leg) / Math.Max(1e-9, leg.LengthSquared), 0, 1);
+                if ((p - car.Position).LengthSquared < (nearest - car.Position).LengthSquared) nearest = p;
+            }
+
+            var away = nearest - car.Position;
+            if (away.Length is > 6 or < 1e-6) continue;
+            var n = away.Normalized();
+            var pen = axle * Math.Abs(Vec2.Dot(car.Forward, n)) + Physics.CarRadius + Track.WallThickness / 2 - away.Length;
+            if (pen <= -0.3) continue;
+            var newContact = Time - car.LastWallContact > 0.5;
+            car.LastWallContact = Time;
+            if (pen > 0) HitWall(car, n, pen, newContact);
+        }
+    }
+
+    /// <summary>The car is <paramref name="pen"/> metres into a wall that lies in direction <paramref name="n"/>: out again, bounce or scrape, damage.</summary>
+    private void HitWall(Car car, Vec2 n, double pen, bool newContact)
+    {
+        const double axle = 1.3;
+        if (Track.WallsHaveEnds) pen = Math.Min(pen, 0.7); // ran into the end of a wall: pushed aside, not moved there at once
+        car.Position -= n * pen;
+        car.Lateral -= Vec2.Dot(n, Track.Normals[car.TrackIndex]) * pen;
+        var vn = Vec2.Dot(car.Velocity, n);
+        if (vn <= 0) return;
+        var vt = car.Velocity - n * vn;
+        if (vn < Physics.ReboundMinImpact)
+        {
+            // Glancing: scrape along the wall, turned parallel to it.
+            if (vt.Length > 2 && !car.LostControl && !car.InReverse) car.Heading = vt.Angle;
+            car.SetVelocity(vt * Physics.WallScrape);
+        }
+        else
+        {
+            // A real hit: bounce off, and the corner that hit the wall spins the car.
+            var corner = car.Forward * (axle * Math.Sign(Vec2.Dot(car.Forward, n))) + n * Physics.CarRadius;
+            car.ApplyImpact(-n * (vn * (1 + Physics.WallRestitution)) - vt * (1 - Physics.WallScrape), corner);
+        }
+        if (newContact && vn > 2) ContactStarted?.Invoke(car, car, vn);
+        var hit = Math.Min(Physics.MaxDamagePerHit, Physics.WallDamageFactor * Physics.ImpactDamage(vn));
+        if (hit <= 0) return;
+        car.Damage = Math.Min(1, car.Damage + hit);
+        if (car.IsPlayer && Time - _lastDamageMessage > 1.0)
+        {
+            _lastDamageMessage = Time;
+            Message($"Into the wall! Damage {car.Damage * 100:0}% (-{car.Damage * Physics.DamageTopSpeedLoss * 100:0.0}% top speed)",
+                hit > 0.1 ? Color.FromRgb(255, 70, 70) : Color.FromRgb(255, 160, 60), 3);
+        }
+        CheckWheelLoss(car, n, hit);
     }
 
     /// <summary>Wheels torn off in this race that are still rolling or lying around (only for show: the cars do not hit them).</summary>
@@ -2270,12 +2358,11 @@ public sealed class Race
             w.Position += w.Velocity * dt;
             w.Velocity *= Math.Max(0, 1 - 6 * dt / speed);
             w.Angle += speed * 0.25 * dt;
-            if (!Track.HasWalls) continue;
             w.TrackIndex = Track.FindNearest(w.Position, w.TrackIndex);
             var (_, lateral) = Track.Project(w.Position, w.TrackIndex);
             var side = lateral < 0 ? -1 : 1;
             var wall = Track.WallAt(w.TrackIndex, side);
-            if (double.IsNaN(wall) || Math.Abs(lateral) + 0.4 <= Math.Abs(wall)) continue;
+            if (double.IsNaN(wall) || Math.Abs(lateral) + 0.4 <= Math.Abs(wall) || Track.WallsHaveEnds && Math.Abs(lateral) > Math.Abs(wall) + 1.5) continue; // (behind it)
             var n = Track.Normals[w.TrackIndex] * side;
             w.Position -= n * (Math.Abs(lateral) + 0.4 - Math.Abs(wall));
             var into = Vec2.Dot(w.Velocity, n);

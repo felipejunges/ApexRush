@@ -30,11 +30,9 @@ public sealed class TrackVisual
     private readonly Geometry _checkerWhite;
     private readonly Geometry _gridMarks;
     private readonly Geometry _pitBoxes;
-    private readonly Geometry _pitWall;
     private readonly Geometry _pitEntryLine;
     private readonly Geometry _pitExitLine;
     private readonly IPen _pitExitPen = new ImmutablePen(Brushes.White, 0.4);
-    private readonly IPen _pitWallPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(200, 200, 205)), 1.2);
     private readonly IPen _pitEntryPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.6);
     private readonly IPen _playerBoxPen = new ImmutablePen(new ImmutableSolidColorBrush(Color.FromRgb(255, 220, 60)), 0.5);
     private readonly IBrush _chevronBrush = new ImmutableSolidColorBrush(Color.FromRgb(70, 230, 110));
@@ -152,12 +150,6 @@ public sealed class TrackVisual
         AddLine(_pitEdge, pts, 8.8, true);
         AddLine(_pitRoad, pts, 8, true);
 
-        // Pit wall between the track and the pit lane.
-        var wallLat = sign * (track.HalfWidth + 3.6);
-        // Only where the pit lane runs beside the straight: grass lies between them where it goes its own way.
-        double wallFrom = track.PitWallFromS, wallTo = track.PitWallToS;
-        _pitWall = Polyline(i => track.PointAt(wallFrom + i * 2, wallLat), (int)((wallTo - wallFrom) / 2), false);
-
         _pitBoxes = new StreamGeometry();
         using (var g = ((StreamGeometry)_pitBoxes).Open())
         {
@@ -184,34 +176,33 @@ public sealed class TrackVisual
                 Line(g, track.PointAt(s, sign * (track.HalfWidth + 0.2)), track.PointAt(s + 2, sign * (track.HalfWidth + 0.2)));
         }
 
-        // Barriers of a street circuit: 1 m thick, their face at the wall offset. A new run wherever the wall has a gap.
-        if (track.HasWalls)
+        // Barriers (the pit wall, and those of a street circuit): 1 m thick, their face at the wall offset. A new run wherever the wall has a gap.
+        foreach (var side in new[] { -1, 1 })
         {
-            foreach (var side in new[] { -1, 1 })
+            var run = new List<Vec2>();
+            var start = 0;
+            while (start < track.Count && !double.IsNaN(track.WallAt(start, side))) start++; // begin in a gap
+            if (start == track.Count) start = 0;
+            for (var k = 0; k <= track.Count; k++)
             {
-                var run = new List<Vec2>();
-                var start = 0;
-                while (start < track.Count && !double.IsNaN(track.WallAt(start, side))) start++; // begin in a gap
-                if (start == track.Count) start = 0;
-                for (var k = 0; k <= track.Count; k++)
+                var i = (start + k) % track.Count;
+                var lat = track.WallAt(i, side);
+                var prev = track.WallAt(i - 1, side);
+                var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3 && track.Definition.WallSections.Length == 0; // a wall on part of the track angles in instead
+                if (run.Count > 0 && (double.IsNaN(lat) || step))
                 {
-                    var i = (start + k) % track.Count;
-                    var lat = track.WallAt(i, side);
-                    var prev = track.WallAt(i - 1, side);
-                    var step = !double.IsNaN(lat) && !double.IsNaN(prev) && Math.Abs(lat - prev) > 0.3 && track.Definition.WallSections.Length == 0; // a wall on part of the track angles in instead
-                    if (run.Count > 0 && (double.IsNaN(lat) || step))
-                    {
-                        if (step) run.Add(track.Points[i] + track.Normals[i] * (prev + side * 0.5));
-                        AddWall(run);
-                        run.Clear();
-                    }
-
-                    if (!double.IsNaN(lat)) run.Add(track.Points[i] + track.Normals[i] * (lat + side * 0.5));
+                    if (step) run.Add(track.Points[i] + track.Normals[i] * (prev + side * 0.5));
+                    AddWall(run);
+                    run.Clear();
                 }
 
-                AddWall(run);
+                if (!double.IsNaN(lat)) run.Add(track.Points[i] + track.Normals[i] * (lat + side * 0.5));
             }
+
+            AddWall(run);
         }
+
+        foreach (var wall in track.PitRoadWalls) AddWall([.. wall]);
 
         _gridMarks = new StreamGeometry();
         using (var g = ((StreamGeometry)_gridMarks).Open())
@@ -314,7 +305,6 @@ public sealed class TrackVisual
         ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_verge, _vergeColor).Add(_runOff, RunOffColor).Add(_runOffArea, RunOffAreaColor) // under the pit road, so its junctions stay clean
             .Add(_pitEdge, Colors.White).Add(_pitRoad, Wet(PitLaneColor)));
         ctx.DrawGeometry(null, _markPen, _pitBoxes);
-        ctx.DrawGeometry(null, _pitWallPen, _pitWall);
 
         // The player's own pit box.
         if (_playerBox == null || _playerBoxIndex != playerBox)
@@ -342,11 +332,8 @@ public sealed class TrackVisual
         ctx.DrawGeometry(null, _markPen, _gridMarks);
         ctx.DrawGeometry(null, _pitEntryPen, _pitEntryLine);
         ctx.DrawGeometry(null, _pitExitPen, _pitExitLine);
-        if (tr.HasWalls)
-        {
-            using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_wallShadows, WallShadowColor));
-            ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_walls, WallColor));
-        }
+        using (ctx.PushTransform(Matrix.CreateTranslation(0.5, 0.7))) ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_wallShadows, WallShadowColor));
+        ctx.Custom(new RibbonMesh.Drawing(view, Zoom).Add(_walls, WallColor));
 
         DrawJunction(ctx);
         PaintLabel(ctx, view, "PIT IN", tr.PitEntryS + 18, tr.PitRoadLateral(tr.PitEntryS + 18, tr.PitOffset), 3.2, Color.FromArgb(200, 255, 220, 60), inPits: true);

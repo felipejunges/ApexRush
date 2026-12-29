@@ -176,6 +176,12 @@
                             </StackPanel>
                             <TextBlock Text="{Binding ConsumptionHint}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
 
+                            <StackPanel IsVisible="{Binding IsRaceSession}">
+                            <TextBlock Classes="h2" Text="TYRE RULE"/>
+                            <CheckBox Content="Use both dry tyres, soft and hard, for at least 1 lap each" IsChecked="{Binding BothDryTyres}"/>
+                            <TextBlock Text="{Binding BothDryTyresHint}" Foreground="#8A8F9C" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            </StackPanel>
+
                             <StackPanel IsVisible="{Binding HasGhostOption}">
                             <TextBlock Classes="h2" Text="GHOST (PRACTICE / QUALIFYING)"/>
                             <StackPanel Orientation="Horizontal">

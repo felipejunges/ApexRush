@@ -69,6 +69,7 @@ public partial class MenuViewModel : ViewModelBase
         foreach (var c in (o.WeatherChanges ?? []).Where(c => c != null && Enum.IsDefined(c.Stage)).OrderBy(c => c.Minute))
             AddWeatherChange(c with { Minute = Math.Clamp(c.Minute, 0, MaxWeatherMinute) });
         StartFuel = Math.Clamp(o.StartFuel, 10, 100);
+        BothDryTyres = o.BothDryTyres;
         IsManual = o.ManualGearbox;
         IsAutomatic = !IsManual;
         IsVscLess = o.Vsc == VscSensitivity.Less;
@@ -199,6 +200,13 @@ public partial class MenuViewModel : ViewModelBase
             return $"How fast tyres wear and fuel burns, for everyone. A full tank ({Physics.TankLiters:0} L) lasts about {laps:0} laps here.";
         }
     }
+
+    /// <summary>Rule: both dry compounds must be used in a race without rain (<see cref="RaceSettings.BothDryTyres"/>).</summary>
+    [ObservableProperty] private bool _bothDryTyres;
+
+    public static string BothDryTyresHint { get; } =
+        $"For everyone, computer drivers too: this takes at least one pit stop. Not done by the flag: +{Physics.TyreRulePenaltyTime:0} s. " +
+        "The rule is dropped as soon as it rains during the race, and in a race of a single lap.";
 
     // Virtual safety car: how easily it comes out
     [ObservableProperty] [NotifyPropertyChangedFor(nameof(VscHint))] private bool _isVscNormal = true;
@@ -365,6 +373,7 @@ public partial class MenuViewModel : ViewModelBase
             RainChance = (int)Math.Round(RainChance),
             StartWeather = StartWeather,
             WeatherChanges = SortedWeatherChanges(),
+            BothDryTyres = BothDryTyres,
             ManualGearbox = IsManual,
             Vsc = IsVscNone ? VscSensitivity.None : IsVscLess ? VscSensitivity.Less : VscSensitivity.Normal,
             BrakingGuide = BrakingGuide,
@@ -388,6 +397,7 @@ public partial class MenuViewModel : ViewModelBase
             WeatherChanges = settings.WeatherChanges,
             StartCompound = settings.StartCompound,
             StartFuel = StartFuel,
+            BothDryTyres = settings.BothDryTyres,
             ManualGearbox = settings.ManualGearbox,
             Vsc = settings.Vsc,
             BrakingGuide = settings.BrakingGuide,

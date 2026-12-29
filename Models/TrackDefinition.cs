@@ -81,6 +81,9 @@ public sealed class TrackDefinition : System.ComponentModel.INotifyPropertyChang
     /// </summary>
     public (double From, double To, (double X, double Y)[] Via)[] PitShortcuts { get; init; } = [];
 
+    /// <summary>A wall beside the pit road on the <see cref="PitShortcuts"/> too, on the side of the track.</summary>
+    public bool PitShortcutWalls { get; init; }
+
     /// <summary>
     /// Typical fuel burn here relative to the nominal rate (<see cref="Physics.FullTankRange"/>), measured with Hard computer
     /// drivers. For the fuel estimate until the player has done a clean lap.
@@ -148,7 +151,7 @@ public static class TrackLibrary
             GrassColor = Color.FromRgb(66, 130, 58), SceneryColor = Color.FromRgb(40, 92, 44),
             Scenery = SceneryKind.Trees, FuelBurn = 0.71, RaceSpeed = 44, PitSide = -1,
             // The real way out: inside the S and the long left after it, joining on the back straight.
-            PitExitAfter = 680, PitShortcuts = [(190, 480, [(103, 339), (117, 355), (137, 353), (155, 342), (170, 327), (187, 314), (207, 316), (225, 327), (243, 338), (263, 346), (284, 348)])]
+            PitExitAfter = 680, PitShortcutWalls = true, PitShortcuts = [(190, 480, [(104.6, 338.5), (117.2, 354.9), (136.9, 352.9), (154.1, 341.1), (169.4, 326.3), (187, 314), (207, 316), (225, 327), (243, 338), (263, 346), (284, 348)])]
         },
         new()
         {
@@ -297,7 +300,7 @@ public static class TrackLibrary
             GrassColor = Color.FromRgb(52, 116, 50), SceneryColor = Color.FromRgb(26, 72, 32),
             Scenery = SceneryKind.Trees, FuelBurn = 0.73, RaceSpeed = 48, PitSide = 1,
             // The real way out: round the inside of the first hairpin, joining on the way down.
-            PitExitAfter = 325, PitShortcuts = [(95, 282, [(-106, -212), (-113, -221), (-119, -230), (-125, -240), (-126, -251), (-117, -256), (-106, -253), (-96, -249), (-87, -244)])]
+            PitExitAfter = 325, PitShortcutWalls = true, PitShortcuts = [(95, 282, [(-105.6, -212.2), (-111.6, -221.6), (-116.3, -231.3), (-121.9, -241.4), (-124.6, -251.7), (-116.4, -256.3), (-105.7, -253.1), (-95.9, -249), (-87, -244)])]
         },
         new()
         {

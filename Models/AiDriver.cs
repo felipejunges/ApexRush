@@ -95,6 +95,7 @@ public sealed class AiDriver
         ReactionTime = 0.12 + 0.5 * _rnd.NextDouble();
         TyreLimit = 0.62 + 0.16 * _rnd.NextDouble();
         WeatherPatience = -0.1 + 0.25 * new Random(seed ^ 0x5EA).NextDouble();
+        TyreRuleStop = 0.3 + 0.4 * new Random(seed ^ 0x7E2).NextDouble();
         // Lift-and-coast habit: about one driver in five never does it; the others lift for 0.4-1.5 s,
         // at some or all braking zones, some only when the battery is getting low.
         LiftTime = _rnd.NextDouble() < 0.2 ? 0 : 0.4 + 1.1 * _rnd.NextDouble();
@@ -136,6 +137,9 @@ public sealed class AiDriver
 
     /// <summary>When the weather changes, some stop early and others wait (added to the wetness they react at).</summary>
     public double WeatherPatience { get; }
+
+    /// <summary>Stopping only to use both dry compounds (<see cref="Race.TyreRuleNeeds"/>): after this share of the race.</summary>
+    public double TyreRuleStop { get; }
 
     // Corner-to-corner variation: no driver hits every braking point and apex the same way. A small random
     // change of the grip and braking used, re-rolled every few seconds; inconsistent drivers vary more.
@@ -710,8 +714,12 @@ public sealed class AiDriver
             var needOtherTyres = race.WrongTyres(car, WeatherPatience) && lapsLeft >= 3;
             // Heavy damage costs more per lap than the stop: get it fixed (not worth it on the last laps).
             var needRepair = car.Damage > 0.3 && lapsLeft >= 2 || car.Damage > 0.6 && lapsLeft >= 1;
+            // Both dry tyres must be used: together with the fuel stop when there is one to come, otherwise somewhere mid-race, and in
+            // time for a lap on them. Rain on its way makes it unnecessary.
+            var needRule = race.TyreRuleNeeds(car) != null && !race.RainBeforeFinish(car) &&
+                           (race.TyreRuleLastChance(car) || lapsLeft >= 1.9 && car.Fuel >= fuelNeeded && car.Progress > TyreRuleStop * (car.Progress + remaining));
             // Decide early enough to move over to the pit side before the entry.
-            if ((needFuel || needTyres || needOtherTyres || needRepair) && toEntry > 350 && toEntry < track.Length * 0.6)
+            if ((needFuel || needTyres || needOtherTyres || needRepair || needRule) && toEntry > 350 && toEntry < track.Length * 0.6)
             {
                 car.PitRequested = true;
                 car.NextCompound = race.TyresFor(car, remaining);

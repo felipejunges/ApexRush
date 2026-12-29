@@ -277,6 +277,12 @@ public static class Physics
     /// <summary>Added to the finishing time (s) for each drive-through penalty not served by the chequered flag: more than the drive-through costs.</summary>
     public const double UnservedPenaltyTime = 20;
 
+    /// <summary>Added to the finishing time (s) for not using both dry compounds (<see cref="RaceSettings.BothDryTyres"/>): far more than a pit stop costs.</summary>
+    public const double TyreRulePenaltyTime = 60;
+
+    /// <summary>Share of a lap on a compound that counts as one lap: the pit boxes are not at the line, so an in-lap or out-lap can be a bit short.</summary>
+    public const double TyreRuleLap = 0.85;
+
     /// <summary>The danger must be gone for this long (s) before places gained are given back.</summary>
     public const double VscClearTime = 1.5;
 
@@ -1017,6 +1023,11 @@ public sealed class Car
 
     /// <summary>Computer driver: takes the pit entry this time to serve the penalty.</summary>
     public bool DriveThroughPlanned { get; set; }
+
+    /// <summary>Metres raced on soft and on hard tyres (<see cref="RaceSettings.BothDryTyres"/>).</summary>
+    public double SoftDistance { get; set; }
+
+    public double HardDistance { get; set; }
 
     /// <summary>Seconds added to the finishing time for penalties that were not served (included in <see cref="FinishTime"/>).</summary>
     public double TimePenalty { get; set; }
